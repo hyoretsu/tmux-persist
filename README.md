@@ -25,8 +25,9 @@ No configuration is required. You should feel like you never quit tmux.
 It even (optionally)
 [restores vim and neovim sessions](docs/restoring_vim_and_neovim_sessions.md)!
 
-Automatic restoring and continuous saving of tmux env is also possible with
-[tmux-continuum](https://github.com/tmux-plugins/tmux-continuum) plugin.
+Automatic saving and restoring already happens on its own (see below) - no
+extra plugin needed for that. For periodic saving on a fixed timer,
+independent of any attached client, see "Other goodies" below.
 
 ### Screencast
 
@@ -40,7 +41,10 @@ Automatic restoring and continuous saving of tmux env is also possible with
 Each session is saved separately to its own files, so save and restore only
 ever touch the session you are in — restore never recreates or switches you to
 other sessions. To save/restore a specific session by name, run
-`scripts/save.sh <session-name>` / `scripts/restore.sh <session-name>`.
+`scripts/save.sh <session-name>` / `scripts/restore.sh <session-name>`. To
+restore every saved session at once (e.g. after losing the whole tmux
+server), run `scripts/restore.sh all` - see
+[restoring a previously saved environment](docs/restoring_previously_saved_environment.md).
 
 Saving and restoring also happen **automatically**: sessions are saved on
 detach, disconnect and exit, and restored when a session is (re)created. See
@@ -69,6 +73,7 @@ This plugin goes to great lengths to save and restore all the details from your
 Optional:
 
 - [restoring vim and neovim sessions](docs/restoring_vim_and_neovim_sessions.md)
+- [restoring AI agent CLI sessions](docs/restoring_agent_sessions.md) (`claude`, `codex`, `copilot`, `cursor-agent`, `agy`, `gemini`, `opencode`)
 - [restoring a previously saved environment](docs/restoring_previously_saved_environment.md)
 
 Requirements / dependencies: `tmux 1.9` or higher, `bash`.
@@ -129,6 +134,20 @@ You should now be able to use the plugin.
 - Optionally cap how many snapshots each session keeps with
   `set -g @persist-max-snapshots '<n>'` (default `0` = unlimited). Extras beyond
   the newest `n` are erased regardless of age.
+- A save whose content (layout + pane contents) is identical to the session's
+  latest snapshot writes no new file — the existing snapshot's timestamp is
+  refreshed instead, so frequent auto-saves on detach don't pile up duplicates.
+  Disable with `set -g @persist-skip-unchanged 'off'` to always write a new
+  snapshot.
+- Unnamed sessions are saved like any other, by default - even though tmux
+  gives a session started without a name (plain `tmux` / `tmux new`) a numeric
+  name (`0`, `1`, …) that won't match anything on restore, a session can also
+  be deliberately named something that happens to look numeric (a ticket
+  number, a port, a year), and there's no way to always tell the two apart.
+  Opt out with `set -g @persist-save-unnamed 'off'` to skip genuinely-unnamed
+  sessions and avoid littering the persist dir with `8_last` snapshots - a
+  message is shown if a skip ever turns out to be a real, deliberately-named
+  session.
 - Each snapshot bundles its layout and pane contents in one file by default.
   Store them apart with `set -g @persist-snapshot-format 'separate'`. See
   [restoring pane contents](docs/restoring_pane_contents.md) for what a snapshot
@@ -138,6 +157,9 @@ You should now be able to use the plugin.
 
 - [Restoring vim and neovim sessions](docs/restoring_vim_and_neovim_sessions.md)
   is nice if you're a vim/neovim user.
+- [Restoring AI agent CLI sessions](docs/restoring_agent_sessions.md) resumes the
+  most recent conversation per pane for `claude`, `codex`, `copilot`,
+  `cursor-agent`, `agy` (Antigravity), `gemini` and `opencode`, enabled by default.
 - [Restoring pane contents](docs/restoring_pane_contents.md) is enabled by
   default; this doc explains how to tune or disable it.
 
@@ -150,7 +172,12 @@ You should now be able to use the plugin.
 - [tmux-open](https://github.com/tmux-plugins/tmux-open) - a plugin for quickly
   opening highlighted file or a url
 - [tmux-continuum](https://github.com/tmux-plugins/tmux-continuum) - automatic
-  restoring and continuous saving of tmux env
+  restoring and continuous saving of tmux env; both work with tmux-persist via
+  small compatibility wrappers, see [tmux-continuum compatibility](docs/continuum_compat.md)
+- [tmux-persist-autosave](https://github.com/theredspoon/tmux-persist-autosave) -
+  save-only supplement to continuum: crash-protects long-running background
+  work (e.g. server-side scripts) even if no terminal is open; continuum
+  requires an attached terminal
 
 ### Reporting bugs and contributing
 

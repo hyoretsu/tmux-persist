@@ -34,9 +34,20 @@
   delete old snapshots either. Restore skips a missing or 0-byte snapshot
   instead of failing, which could close an auto-restored session immediately.
 - Sessions named with a number that is also a window of the current session are now
-  saved with their own panes. So are sessions with a `.` in their name, but these
-  are not fully restored yet. Sessions whose name contains `:` or starts with `$`
-  or `=` are skipped: their snapshots were empty or held another session.
+  saved with their own panes.
+- Added `scripts/restore.sh all`, which restores every saved session in one pass,
+  e.g. after losing the whole tmux server. A session that comes back with panes
+  missing, because the old server was still shutting down, is retried; sessions
+  that still don't match their snapshot are reported. See
+  [restoring everything at once](docs/restoring_previously_saved_environment.md).
+- `restore.sh all` also restores which session, window and pane had focus. Without
+  an attached client that happens once, as soon as one attaches.
+- [tmux-continuum](docs/continuum_compat.md) now works with no configuration: its
+  periodic save saves every session, and its boot-time restore restores every
+  saved session. For this the plugin sets `@resurrect-save-script-path` and
+  `@resurrect-restore-script-path`, replacing any values they had.
+- Sessions with a `/` in their name can now be saved and restored. Before, no
+  snapshot was written for them.
 - Restored zsh panes are now login shells, like bash ones, so `~/.zprofile` and
   `~/.zlogin` are sourced. The session's own `default-shell` is used when it has
   one: a session set to another shell (e.g. dash) while the global one was bash

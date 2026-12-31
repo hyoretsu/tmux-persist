@@ -94,6 +94,16 @@ remove_first_char() {
 	echo "$1" | cut -c2-
 }
 
+# "exec" flag that makes a restored pane's shell a login shell, so login files
+# (~/.zprofile, ~/.bash_profile, ...) are sourced. tmux runs the "exec" itself
+# with default-shell, and only bash and zsh support "exec -l": in other shells it
+# is an error that kills the pane, so they get no flag. (tmux-resurrect#497)
+login_shell_opt() {
+	case "$(basename "$1")" in
+		bash|zsh) echo "-l " ;;
+	esac
+}
+
 capture_pane_contents_option_on() {
 	local option="$(get_tmux_option "$pane_contents_option" "$default_pane_contents")"
 	[ "$option" == "on" ]

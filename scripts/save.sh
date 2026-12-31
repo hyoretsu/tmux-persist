@@ -228,6 +228,8 @@ dump_panes() {
 	local full_command
 	dump_panes_raw "$1" |
 		while IFS=$d read line_type session_name window_number window_active window_flags pane_index pane_title dir pane_active pane_command pane_pid history_size; do
+			# Same as in dump_windows.
+			[ "$line_type" = "pane" ] || continue
 			# not saving panes from grouped sessions
 			if is_session_grouped "$session_name"; then
 				continue
@@ -246,6 +248,9 @@ dump_panes() {
 dump_windows() {
 	dump_windows_raw "$1" |
 		while IFS=$d read line_type session_name window_index window_name window_active window_flags window_layout; do
+			# If the session closed after save_session checked its name, tmux may
+			# list another one, whose name can contain newlines and forge lines.
+			[ "$line_type" = "window" ] || continue
 			# not saving windows from grouped sessions
 			if is_session_grouped "$session_name"; then
 				continue
@@ -304,6 +309,8 @@ save_session() {
 
 	local layout_file="$(snapshot_layout_file "save")"
 
+	session_name_has_newline_or_tab "$session" && return
+
 	# Build the snapshot in the staging area: ./layout (+ ./pane_contents/).
 	# Its files must be private, but the hook below gets the user's own umask.
 	local user_umask="$(umask)"
@@ -327,6 +334,14 @@ save_session() {
 	fi
 
 	umask "$user_umask"
+
+	# Again, now that everything is listed: a forged line of the expected type
+	# passes the checks in dump_panes and dump_windows.
+	if session_name_has_newline_or_tab "$session"; then
+		rm -rf "$(persist_dir)/save"
+		return
+	fi
+
 	execute_hook "post-save-layout" "$layout_file"
 
 	snapshot_create "$session"

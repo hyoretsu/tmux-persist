@@ -305,6 +305,9 @@ save_session() {
 	local layout_file="$(snapshot_layout_file "save")"
 
 	# Build the snapshot in the staging area: ./layout (+ ./pane_contents/).
+	# Its files must be private, but the hook below gets the user's own umask.
+	local user_umask="$(umask)"
+	umask 077
 	rm -rf "$(persist_dir)/save"
 	mkdir -p "$(persist_dir)/save"
 
@@ -323,6 +326,7 @@ save_session() {
 		fi
 	fi
 
+	umask "$user_umask"
 	execute_hook "post-save-layout" "$layout_file"
 
 	snapshot_create "$session"
@@ -334,7 +338,7 @@ save_session() {
 save_all() {
 	# Nothing to save (e.g. invoked with no attached client and no session arg).
 	[ "$SAVE_ALL" = "true" ] || [ -n "$SAVE_SESSION" ] || return
-	mkdir -p "$(persist_dir)"
+	ensure_persist_dir
 	# Compute grouped-session info. It is needed so that panes/windows belonging
 	# to a grouped session are skipped (they share the original session's
 	# layout). Both are exported so save_session and its subshells can read them.

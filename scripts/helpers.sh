@@ -76,6 +76,20 @@ supported_tmux_version_ok() {
 	$CURRENT_DIR/check_tmux_version.sh "$SUPPORTED_VERSION"
 }
 
+# Creates the persist dir if needed. Its mode is set to 0700 only when the plugin
+# just created it or it is a default location: an existing dir set by the user
+# (or a symlink's target) may be shared, so it is left alone. The files inside
+# are private either way, see the "umask 077" uses. (tmux-resurrect#561)
+ensure_persist_dir() {
+	local dir="$(persist_dir)"
+	if [ ! -d "$dir" ]; then
+		mkdir -p "$dir"
+	elif [ -L "$dir" ] || [ -n "$(get_tmux_option "$persist_dir_option" "")" ]; then
+		return
+	fi
+	chmod 0700 "$dir"
+}
+
 remove_first_char() {
 	echo "$1" | cut -c2-
 }
@@ -324,7 +338,9 @@ snapshot_content_hash() {
 
 # Writes the staged ./layout (+ ./pane_contents/) out as a snapshot, in the
 # configured format, and points the session's "last" symlink at it.
-snapshot_create() {
+# The body is a subshell, so the umask can't leak into the caller.
+snapshot_create() (
+	umask 077
 	local session="$1"
 	local primary="$(session_file_path "$session")"
 	local staging="$(persist_dir)/save"
@@ -373,7 +389,7 @@ snapshot_create() {
 		# timestamp), so it would otherwise leak on disk forever.
 		rm -f "$(snapshot_companion_file "$primary")"
 	fi
-}
+)
 
 # True if the session's "last" snapshot exists and is non-empty. A dangling
 # pointer or a 0-byte (corrupt/interrupted) snapshot is treated as no snapshot,
@@ -386,7 +402,9 @@ snapshot_valid() {
 
 # Populates the restore staging area (./layout, ./pane_contents/) from a
 # session's latest snapshot, auto-detecting the on-disk format.
-snapshot_extract() {
+# The body is a subshell, so the umask can't leak into the caller.
+snapshot_extract() (
+	umask 077
 	local session="$1"
 	local last="$(last_session_file "$session")"
 	rm -rf "$(persist_dir)/restore"
@@ -406,7 +424,9 @@ snapshot_extract() {
 			[ -f "$companion" ] && tar xzf "$companion" -C "$(persist_dir)/restore" 2>/dev/null
 			;;
 	esac
-}
+	# As root, tar restores the archived mode of "." instead of using the umask.
+	chmod 0700 "$(persist_dir)/restore"
+)
 
 # path helpers
 
@@ -492,6 +512,9 @@ remove_old_backups() {
 	# Primary snapshot files only ("<session>_<ts>.<ext>"); the exact timestamp
 	# glob excludes the "_pane_contents.tgz" companions and never matches "a_b".
 	local -a snapshots=( "$(persist_dir)/${session}_"????????T??????"."* )
+	# Files written by older versions may still be readable by others.
+	chmod go-rwx "$(persist_dir)/${session}_"????????T??????* \
+		"$(persist_dir)/${session}_last.hash" 2>/dev/null
 	# Sort newest first. The filenames share a prefix and end in a sortable
 	# timestamp, so a plain reverse string sort is chronological.
 	if [ "${#snapshots[@]}" -gt 1 ]; then
@@ -541,7 +564,9 @@ prune_all_old_backups() {
 # "tmux_resurrect_<ts>.txt" plus a shared "pane_contents.tar.gz") into per-session
 # tmux-persist snapshots. Idempotent via a marker file; never clobbers a session
 # that already has a tmux-persist snapshot.
-migrate_legacy_snapshots() {
+# The body is a subshell, so the umask can't leak into the caller.
+migrate_legacy_snapshots() (
+	umask 077
 	local dir="$(persist_dir)"
 	local flag="$dir/.migrated_from_resurrect"
 	[ -f "$flag" ] && return
@@ -591,7 +616,7 @@ EOF
 
 	rm -rf "$work" "$dir/save"
 	touch "$flag"
-}
+)
 
 execute_hook() {
 	local kind="$1"

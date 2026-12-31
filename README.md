@@ -139,15 +139,14 @@ You should now be able to use the plugin.
   refreshed instead, so frequent auto-saves on detach don't pile up duplicates.
   Disable with `set -g @persist-skip-unchanged 'off'` to always write a new
   snapshot.
-- Unnamed sessions are saved like any other, by default - even though tmux
-  gives a session started without a name (plain `tmux` / `tmux new`) a numeric
-  name (`0`, `1`, …) that won't match anything on restore, a session can also
-  be deliberately named something that happens to look numeric (a ticket
-  number, a port, a year), and there's no way to always tell the two apart.
-  Opt out with `set -g @persist-save-unnamed 'off'` to skip genuinely-unnamed
-  sessions and avoid littering the persist dir with `8_last` snapshots - a
-  message is shown if a skip ever turns out to be a real, deliberately-named
-  session.
+- Unnamed sessions are saved like any other, by default. tmux names a session
+  started without a name (plain `tmux` / `tmux new`) with a number (`0`, `1`,
+  …). The numbers start over with each server, so after a restart plain `tmux`
+  creates session `0` and the snapshot saved as `0` is restored into it. Opt out
+  with `set -g @persist-save-unnamed 'off'` to skip unnamed sessions and avoid
+  littering the persist dir with `8_last` snapshots. A session you named with a
+  number yourself is only skipped if that number is also tmux's internal id for
+  it. A message is shown once for every skipped session, whichever kind it is.
 - Each snapshot bundles its layout and pane contents in one file by default.
   Store them apart with `set -g @persist-snapshot-format 'separate'`. See
   [restoring pane contents](docs/restoring_pane_contents.md) for what a snapshot

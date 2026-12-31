@@ -238,11 +238,10 @@ dump_panes() {
 			fi
 			full_command="$(pane_full_command $pane_pid)"
 			# The path is a single tab-delimited field and restore always quotes it
-			# (`-c "$dir"`), so it is stored verbatim. The old `echo $dir | sed
-			# 's/ /\ /'` both collapsed runs of whitespace (unquoted echo) and, with
-			# no /g, escaped only the first space - and the injected backslashes then
-			# became literal characters in the quoted restore path, so any path with a
-			# space (e.g. "/Volumes/El Gato") failed to restore. (tmux-resurrect#548)
+			# (`-c "$dir"`), so it is stored verbatim. It used to go through an
+			# unquoted `echo $dir`, which collapsed consecutive spaces, so a path
+			# containing them failed to restore. Paths with single spaces did restore.
+			# (tmux-resurrect#548)
 			echo "${line_type}${d}${session_name}${d}${window_number}${d}${window_active}${d}${window_flags}${d}${pane_index}${d}${pane_title}${d}${dir}${d}${pane_active}${d}${pane_command}${d}:${full_command}"
 		done
 }
@@ -333,10 +332,9 @@ save_session() {
 	# Skip unnamed (numeric-named) sessions, but only if the user explicitly
 	# opts out of saving them (@persist-save-unnamed off) - saved normally by
 	# default, like any other session, so nothing is ever silently dropped out
-	# of the box. Their name is usually an ephemeral tmux counter that won't
-	# match anything on restore, so saving them by default just litters the
-	# persist dir with "8_<ts>" snapshots - opting out trades that clutter for
-	# a narrow residual risk (see is_session_unnamed, variables.sh).
+	# of the box. Saving throwaway sessions litters the persist dir with
+	# "8_<ts>" snapshots - opting out trades that clutter for a narrow residual
+	# risk (see is_session_unnamed, variables.sh).
 	if [ "$(get_tmux_option "$save_unnamed_option" "$default_save_unnamed")" != "on" ] \
 		&& is_session_unnamed "$session"; then
 		# Never silent when there's an actual chance of being seen: the narrow

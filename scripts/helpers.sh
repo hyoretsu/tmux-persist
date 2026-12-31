@@ -80,15 +80,14 @@ remove_first_char() {
 	echo "$1" | cut -c2-
 }
 
-# Login-shell flag for the configured shell. Restored panes otherwise run a
-# non-login interactive shell, so login files (~/.zprofile, ~/.zlogin,
-# ~/.profile, ...) are never sourced. Every common interactive shell (bash,
-# zsh, fish, dash, ksh) understands -l, so pass it whenever a shell is set -
-# not only for bash. Empty when no shell is configured (nothing to flag).
-# (tmux-resurrect#497)
+# "exec" flag that makes a restored pane's shell a login shell, so login files
+# (~/.zprofile, ~/.bash_profile, ...) are sourced. tmux runs the "exec" itself
+# with default-shell, and only bash and zsh support "exec -l": in other shells it
+# is an error that kills the pane, so they get no flag. (tmux-resurrect#497)
 login_shell_opt() {
-	local shell="$1"
-	[ -n "$shell" ] && echo "-l "
+	case "$(basename "$1")" in
+		bash|zsh) echo "-l " ;;
+	esac
 }
 
 capture_pane_contents_option_on() {

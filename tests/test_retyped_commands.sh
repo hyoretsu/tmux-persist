@@ -43,10 +43,10 @@ words()    { printf '%s\n' "$@"; }
 
 # Prints what restore types for a saved command line. Runs in a subshell, as the
 # stand-ins below would break the rest of the tests.
-typed() ( # command [pane_current_command] [@persist-processes] [dir]
+typed() ( # command [@persist-processes] [dir]
 	CURRENT_DIR="$PLUGIN_DIR/scripts"
 	source "$CURRENT_DIR/variables.sh"
-	processes="${3:-persist-view mosh-client irb}"
+	processes="${2:-persist-view mosh-client irb}"
 	remove_first_char() { echo "$1" | cut -c2-; }
 	is_pane_registered_as_existing() { false; }
 	pane_exists() { true; }
@@ -66,7 +66,7 @@ typed() ( # command [pane_current_command] [@persist-processes] [dir]
 		[ "$1" = C-m ] || printf '%s\n' "$1"
 	}
 	source "$CURRENT_DIR/process_restore_helpers.sh"
-	restore_pane_process "$1" s 0 0 "${4:-/nonexistent}" "$2"
+	restore_pane_process "$1" s 0 0 "${3:-/nonexistent}"
 )
 
 assert_unchanged() { assert_eq "$(typed "$1")" "$1" "typed as it was: $1"; }
@@ -90,8 +90,8 @@ assert_eq "$(typed 'irb a;pwned x')" "irb 'a;pwned' x" "irb strategy output is q
 assert_eq "$(typed 'vim $(pwned x)')" "vim '\$(pwned' 'x)'" "vim strategy output is quoted"
 mkdir "$BIN_DIR/a;pwned dir"
 touch "$BIN_DIR/a;pwned dir/Session.vim"
-assert_eq "$(typed 'vim $(pwned x)' '' '' "$BIN_DIR/a;pwned dir")" 'vim -S' "vim session is found in a hostile directory"
-assert_eq "$(typed 'A=b vim' '' ':all:')" "'A=b' vim" "a program name is not read as an assignment"
+assert_eq "$(typed 'vim $(pwned x)' '' "$BIN_DIR/a;pwned dir")" 'vim -S' "vim session is found in a hostile directory"
+assert_eq "$(typed 'A=b vim' ':all:')" "'A=b' vim" "a program name is not read as an assignment"
 assert_eq "$(typed 'less =ls ~root a==ls %1')" "less '=ls' '~root' 'a==ls' '%1'" "shell shortcuts are quoted"
 
 # Control characters are key presses, so the command is not typed at all.
@@ -104,31 +104,49 @@ assert_eq "$(typed $'tail a\210b' 2>/dev/null)" '' "not typed with a byte that i
 assert_eq "$(LC_ALL=C typed $'tail a\303\210b' 2>/dev/null)" '' "not typed with a non-ASCII character if the locale is not UTF-8"
 assert_eq "$(typed $'tail \303\210.txt')" $'tail \'\303\210.txt\'' "typed with a non-ASCII character in a UTF-8 locale"
 
+for bytes in 'tail a\343\201b' 'tail a\340\200\212b' 'tail a\355\240\200b' 'tail a\364\220\200\200b' 'tail a\360\237\230'; do
+	assert_eq "$(typed "$(printf "$bytes")" :all: 2>/dev/null)" '' "not typed with incomplete or invalid UTF-8: $bytes"
+done
+assert_eq "$(typed $'tail \343\201\202\360\237\230\200')" $'tail \'\343\201\202\360\237\230\200\'' "typed with characters of three and four bytes"
+
 # --- inline strategies: the user's text is shell code, the saved arguments are not ---
 inline='"~rails server->cd /r && rails s *" "~old->a && b" "~quoted->sh -c '\''run *'\''" "~after->sh -c '\''x'\'' *"'
-assert_eq "$(typed '/r/ruby script/rails server -p 80' '' "$inline")" 'cd /r && rails s -p 80' "inline strategy: ordinary arguments"
-assert_eq "$(typed '/r/ruby script/rails server a;pwned x,y &' '' "$inline")" "cd /r && rails s 'a;pwned' x,y '&'" "inline strategy: hostile arguments"
-assert_eq "$(typed '/r/old x;y' '' "$inline")" 'a && b' "inline strategy without arguments is typed as it is"
-assert_eq "$(typed '/r/quoted a b' '' "$inline")" "sh -c 'run a b'" "inline strategy: ordinary arguments inside quotes"
-assert_eq "$(typed '/r/quoted a $(pwned)' '' "$inline")" '' "inline strategy: hostile arguments inside quotes are not typed"
-assert_eq "$(typed '/r/after a;b' '' "$inline")" "sh -c 'x' 'a;b'" "inline strategy: hostile arguments after quotes"
+assert_eq "$(typed '/r/ruby script/rails server -p 80' "$inline")" 'cd /r && rails s -p 80' "inline strategy: ordinary arguments"
+assert_eq "$(typed '/r/ruby script/rails server a;pwned x,y &' "$inline")" "cd /r && rails s 'a;pwned' x,y '&'" "inline strategy: hostile arguments"
+assert_eq "$(typed '/r/old x;y' "$inline")" 'a && b' "inline strategy without arguments is typed as it is"
+assert_eq "$(typed '/r/quoted a b' "$inline")" "sh -c 'run a b'" "inline strategy: ordinary arguments inside quotes"
+assert_eq "$(typed '/r/quoted a $(pwned)' "$inline")" '' "inline strategy: hostile arguments inside quotes are not typed"
+assert_eq "$(typed '/r/after a;b' "$inline")" '' "inline strategy: hostile arguments after quotes are not typed"
+assert_eq "$(typed '/r/after a b' "$inline")" "sh -c 'x' a b" "inline strategy: ordinary arguments after quotes"
+assert_eq "$(typed 'foo ;pwned;#' "\"foo->echo \\\$'prefix\\\\' *'\"")" '' "inline strategy: hostile arguments inside \$'...' are not typed"
+assert_eq "$(typed 'foo,bar a,b' '"foo,bar->echo *"')" 'echo a,b' "inline strategy: a comma in the program's name"
+typed_xpg_echo() { shopt -s xpg_echo; typed "$@"; }
+assert_eq "$(typed_xpg_echo '/r/rails server a\\;pwned' "$inline")" "cd /r && rails s 'a'\\\\''\\\\';pwned'" "inline strategy: backslashes survive xpg_echo"
 # GNU sed runs commands with the "e" flag.
-typed "/r/rails server ;echo gnu >> $PWNED_LOG;#,e;#" '' "$inline" >/dev/null 2>&1
+typed "/r/rails server ;echo gnu >> $PWNED_LOG;#,e;#" "$inline" >/dev/null 2>&1
 pwned gnu && _ko "inline strategy: arguments are not run by sed" || _ok "inline strategy: arguments are not run by sed"
 
 # --- linux_procfs saves words already escaped: they are kept whole ---
-for locale in "$LC_ALL" C; do
-	saved="$(LC_ALL=$locale bash -c 'printf "%q " "$@"' - persist-view 'a b' 'c;d' "it's" 'e\f' '' $'\303\251 g' '~h' 'i!')"
-	eval "set -- $(typed "$saved")"
-	assert_eq "$(words "$@")" "$(words persist-view 'a b' 'c;d' "it's" 'e\f' '' $'\303\251 g' '~h' 'i!')" "escaped words are kept, saved with locale $locale"
-done
+saved_words=(persist-view 'a b' 'c;d' "it's" 'e\f' '' $'\303\251 g' '~h' 'i!')
+eval "set -- $(typed "$(printf '%q ' "${saved_words[@]}")")"
+assert_eq "$(words "$@")" "$(words "${saved_words[@]}")" "escaped words are kept"
 assert_eq "$(typed "$(printf '%q ' persist-view $'a\nb')")" '' "escaped newline is not typed"
 assert_eq "$(typed 'persist-view a\;b c')" "persist-view 'a'\\\\';b' c" "a backslash in unescaped text is literal"
 
-# --- a program path with a space ---
-assert_eq "$(typed '/opt/top secret/deploy 200' deploy)" '' "'/opt/top secret/deploy' is not 'top'"
-assert_eq "$(typed '/opt/top -d 5 /srv/deploy' top)" '/opt/top -d 5 /srv/deploy' "'/opt/top' with a path argument is"
-assert_eq "$(typed '/opt/bin/claude -r x' 2.1.0)" '/opt/bin/claude -r x' "a program running under another name still matches"
+# Text can imitate that format. It is still checked and quoted.
+assert_eq "$(typed "tail \$'\\381\\393pwned\\395' ")" '' "invalid octal does not become control characters"
+assert_eq "$(typed "tail \$'\\001\\015' ")" '' "octal does not become control characters"
+assert_eq "$(typed 'tail a\;pwned\ \$\(pwned\) ')" "tail 'a;pwned \$(pwned)'" "text that looks escaped is quoted"
+assert_eq "$(typed $'tail a\\\033b ')" '' "an escaped control character is not typed"
+
+# --- a true match is never lost, whatever the arguments are ---
+for claude in claude /opt/claude-code/bin/claude; do
+	for args in '' ' --model opus notes/2.1.358' ' --add-dir /a/2.1.358 -c' ' -r x /a/node ../b/claude'; do
+		saved="$claude$args"
+		case "$args" in *' -c'|*' -r '*) want="$saved" ;; *) want="$saved --continue" ;; esac
+		assert_eq "$(typed "$saved")" "$want" "matches claude: $saved"
+	done
+done
 
 # --- typed into real shells ---
 setup
@@ -150,7 +168,7 @@ tmuxp set-environment -gr XDG_CONFIG_HOME
 write_snapshot() { # session command...
 	local session="$1" file="$1_20200101T000000.txt" i=0 command; shift
 	for command in "$@"; do
-		printf 'pane\t%s\t%s\t1\t:*\t0\tt\t:%s\t1\tpersist-view\t:%s\n' "$session" "$i" "$BIN_DIR" "$command"
+		printf 'pane\t%s\t%s\t1\t:*\t0\tt\t:%s\t1\t2.1.358\t:%s\n' "$session" "$i" "$BIN_DIR" "$command"
 		i=$((i + 1))
 	done > "$TEST_PERSIST_DIR/$file"
 	ln -sf "$file" "$TEST_PERSIST_DIR/${session}_last"
@@ -175,7 +193,8 @@ all_recorded() { # shell
 	for id in "${IDS[@]}" ordinary inline; do [ -e "$BIN_DIR/args.$id" ] || return 1; done
 }
 
-ordinary='--resume 0b1c-2d --model=opus /p/a.txt http://h.example/?a=1&b=2 u@h:~/x a=~b 50% k:v a,b'
+# "2.1.358" is also the saved name of the running program, as with claude.
+ordinary='--resume 0b1c-2d notes/2.1.358 --model=opus /p/a.txt http://h.example/?a=1&b=2 u@h:~/x a=~b 50% k:v a,b /a/2.1.358'
 check_shell() { # shell
 	local shell="$1" commands=() i path=""
 	for ((i = 0; i < ${#IDS[@]}; i++)); do
@@ -183,7 +202,7 @@ check_shell() { # shell
 		[ -z "$path" ] && path="$BIN_DIR/" || path=""
 		commands+=("${path}persist-view ${IDS[i]} ${ARGS[i]}")
 	done
-	commands+=("persist-view ordinary $ordinary" "/x/run-rails a;pwned inline b")
+	commands+=("$BIN_DIR/persist-view ordinary $ordinary" "/x/run-rails a;pwned inline b")
 	rm -f "$BIN_DIR"/args.* "$BIN_DIR/redirected"
 	: > "$PWNED_LOG"
 	tmuxp set -g default-shell "$(command -v "$shell")"
@@ -230,7 +249,7 @@ for id in bare full newline; do
 done
 layout="$(tar xzOf "$TEST_PERSIST_DIR/newline_last" ./layout)"
 assert_eq "$(printf '%s\n' "$layout" | \grep -c '^pane')" 1 "an argument with a newline does not forge a pane"
-for id in bare full newline; do
+for id in bare full; do
 	restore "$id"
 	poll_until 10 test -e "$BIN_DIR/args.$id"
 done
@@ -238,6 +257,73 @@ for id in bare full; do
 	assert_eq "$(recorded "$id")" "$(words "$id" 'x;pwned' "$id" '$(pwned' "$id)")" "$id command: saved and restored literally"
 done
 assert_eq "$(cat "$PWNED_LOG")" '' "saved commands: nothing else ran"
+
+# --- a command with a newline or a tab is left out, not cut short ---
+# Stand-in for pgrep: prints a saved command, then a second process.
+mkdir "$BIN_DIR/stub"
+cat > "$BIN_DIR/stub/pgrep" <<EOF
+#!/bin/sh
+end="\$3"
+[ "\$2" = -d ] || end="
+"
+printf '101 '; cat "$BIN_DIR/command"; printf '%s102 other x%s' "\$end" "\$end"
+EOF
+printf '#!/bin/sh\necho "   55 tail x y"\necho "   55 other"\n' > "$BIN_DIR/stub/ps"
+chmod +x "$BIN_DIR"/stub/*
+assert_eq "$(PATH="$BIN_DIR/stub:$PATH" "$PLUGIN_DIR/save_command_strategies/ps.sh" 55)" 'tail x y' "ps: only the first process is saved"
+tmuxp set -g @persist-save-command-strategy pgrep
+tmuxp set-environment -g PATH "$BIN_DIR/stub:$BIN_DIR:$PATH"
+tmuxp new-session -d -s stub
+assert_saved() { # command saved-as description
+	printf '%s' "$1" > "$BIN_DIR/command"
+	save stub
+	assert_eq "$(tar xzOf "$TEST_PERSIST_DIR/stub_last" ./layout | awk -F'\t' '/^pane/ { print $11 "|" NF }')" "$2|11" "$3"
+}
+assert_saved 'tail x;y' ':tail x;y' "pgrep: only the first process is saved"
+assert_saved $'tail a\nb' ':' "a command with a newline is not saved"
+assert_saved $'tail a\n' ':' "a command ending in a newline is not saved"
+assert_saved $'tail a\tb' ':' "a command with a tab is not saved"
+echo 'shopt -s xpg_echo' > "$BIN_DIR/xpg_echo"
+tmuxp set-environment -g BASH_ENV "$BIN_DIR/xpg_echo"
+forged='tail x\npane\tstub\t9\t1\t:*\t0\tt\t:/\t1\ttail\t:tail x'
+assert_saved "$forged" ":$forged" "xpg_echo does not turn backslashes into a forged pane"
+tmuxp set-environment -gu BASH_ENV
+
+write_snapshot old $'persist-view tab a\tb' 'persist-view after'
+restore old
+poll_until 10 test -e "$BIN_DIR/args.after"
+assert_no_file "$BIN_DIR/args.tab" "an old snapshot's command with a tab is not typed"
+assert_eq "$(recorded after)" after "the next command of an old snapshot is"
+tmuxp kill-session -t old
+
+# --- text from a snapshot that tmux would expand as a format ---
+# tmux stops a "#()" job when the client that started it exits, so this stand-in
+# holds the client. Without it a job only runs now and then.
+cat > "$BIN_DIR/stub/tmux" <<EOF
+#!/bin/sh
+case " \$* " in
+	*" new-session "*|*" new-window "*|*" split-window "*|*" -T "*|*" rename-window "*|*" show-option -gqv @persist-strategy-"*)
+		exec "$(command -v tmux)" "\$@" \\; run-shell "sleep 0.2" ;;
+	*) exec "$(command -v tmux)" "\$@" ;;
+esac
+EOF
+chmod +x "$BIN_DIR/stub/tmux"
+format_line() { # window pane id
+	mkdir "$BIN_DIR/dir#(pwned dir-$3)"
+	printf 'pane\tformats\t%s\t1\t:*\t%s\ttitle#(pwned title-%s)\t:%s\t1\tx\t:%s\n' "$1" "$2" "$3" \
+		"$BIN_DIR/dir#(pwned dir-$3)" "#(pwned\${IFS}option-$3)/persist-view a"
+}
+{
+	format_line 0 0 session; format_line 0 1 split; format_line 1 0 window
+	printf 'window\tformats\t0\t:name#(pwned name)\t1\t:*\t#(pwned layout)\toff\n'
+} > "$TEST_PERSIST_DIR/formats_20200101T000000.txt"
+ln -sf formats_20200101T000000.txt "$TEST_PERSIST_DIR/formats_last"
+: > "$PWNED_LOG"
+restore formats
+assert_eq "$(sort -u "$PWNED_LOG")" '' "formats in a snapshot are not run"
+assert_eq "$(tmuxp list-panes -s -t formats -F '#{pane_title}')" "$(words 'title#(pwned title-session)' 'title#(pwned title-split)' 'title#(pwned title-window)')" "pane titles with a format are restored"
+assert_eq "$(tmuxp list-panes -s -t formats -F '#{pane_current_path}' | sed 's/.*dir#/dir#/')" "$(words 'dir#(pwned dir-session)' 'dir#(pwned dir-split)' 'dir#(pwned dir-window)')" "directories with a format are restored"
+assert_eq "$(tmuxp display-message -p -t formats:0 '#{window_name}')" 'name#(pwned name)' "a window name with a format is restored"
 
 teardown
 rm -rf "$BIN_DIR"

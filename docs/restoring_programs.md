@@ -64,14 +64,17 @@ wrote it: only the arguments that replace `*` are quoted.
 - Commands saved by the `gdb` save strategy are quoted too, so `~`, variables,
   globs and quotes in them are no longer expanded.
 - A command is not restored if its arguments contain control characters (such as
-  a newline or an escape sequence), or non-ASCII characters while tmux runs in a
-  locale that is not UTF-8. A shell would take them as key presses.
-- A command is also not restored if `*` is inside quotes in the strategy, as in
-  `"~foo->sh -c 'foo *'"`, and an argument needs quotes of its own.
+  a newline, a tab or an escape sequence), or non-ASCII characters while tmux runs
+  in a locale that is not UTF-8. A shell would take them as key presses.
+- A command is also not restored if an argument needs quotes and the strategy has
+  a quote or a backslash before `*`, as in `"~foo->sh -c 'foo *'"`.
 - A program whose path has a space can be taken for another one:
-  `/opt/top secret/deploy` looks like `/opt/top` with an argument. On macOS the
-  name of the running program tells them apart. On Linux it does not, so the
-  command is typed, and the shell looks for `/opt/top`.
+  `/opt/top secret/deploy` looks like `/opt/top` with an argument, so it is typed
+  if `top` is on the list, and the shell looks for `/opt/top`.
+- The snapshot does not say which save strategy was used. Text that ends in a space
+  and has a backslash before each special character is taken for `linux_procfs`
+  output: those backslashes are removed, and the command is not restored if it has
+  a word like `$'...'`.
 
 ### Clarifications <a name="clarfications"></a>
 

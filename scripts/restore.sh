@@ -195,14 +195,18 @@ pane_creation_command() {
 	echo "cat '$file'; exec $shell_command"
 }
 
-# "new-session -s" expands formats, so an unescaped "#(cmd)" in a name runs cmd.
-# tmux before 2.7 does not expand them there, so it must get the name as it is.
-escape_session_name() {
-	[ "$(tmux -V | tr -dC '[:digit:]')" -lt 27 ] 2>/dev/null && { printf '%s\n' "$1"; return; }
+# tmux expands formats in names, titles and directories, so "#(cmd)" runs cmd.
+escape_formats() {
 	case "$1" in
 		*"#("*|*"#{"*) printf '%s\n' "${1//\#/##}" ;;
 		*) printf '%s\n' "$1" ;;
 	esac
+}
+
+# tmux before 2.7 does not expand "new-session -s", so it must get the name as it is.
+escape_session_name() {
+	[ "$(tmux -V | tr -dC '[:digit:]')" -lt 27 ] 2>/dev/null && { printf '%s\n' "$1"; return; }
+	escape_formats "$1"
 }
 
 new_window() {
@@ -214,9 +218,9 @@ new_window() {
 	dir="${dir/#\~/$HOME}"
 	if is_restoring_pane_contents && pane_contents_file_exists "$pane_id"; then
 		local pane_creation_command="$(pane_creation_command "$session_name" "$window_number" "$pane_index")"
-		tmux new-window -d -t "${session_name}:${window_number}" -c "$dir" "$pane_creation_command"
+		tmux new-window -d -t "${session_name}:${window_number}" -c "$(escape_formats "$dir")" "$pane_creation_command"
 	else
-		tmux new-window -d -t "${session_name}:${window_number}" -c "$dir"
+		tmux new-window -d -t "${session_name}:${window_number}" -c "$(escape_formats "$dir")"
 	fi
 }
 
@@ -228,9 +232,9 @@ new_session() {
 	local pane_id="${session_name}:${window_number}.${pane_index}"
 	if is_restoring_pane_contents && pane_contents_file_exists "$pane_id"; then
 		local pane_creation_command="$(pane_creation_command "$session_name" "$window_number" "$pane_index")"
-		TMUX="" tmux -S "$(tmux_socket)" new-session -d -s "$(escape_session_name "$session_name")" -c "$dir" "$pane_creation_command"
+		TMUX="" tmux -S "$(tmux_socket)" new-session -d -s "$(escape_session_name "$session_name")" -c "$(escape_formats "$dir")" "$pane_creation_command"
 	else
-		TMUX="" tmux -S "$(tmux_socket)" new-session -d -s "$(escape_session_name "$session_name")" -c "$dir"
+		TMUX="" tmux -S "$(tmux_socket)" new-session -d -s "$(escape_session_name "$session_name")" -c "$(escape_formats "$dir")"
 	fi
 	# change first window number if necessary
 	local created_window_num="$(first_window_num)"
@@ -247,9 +251,9 @@ new_pane() {
 	local pane_id="${session_name}:${window_number}.${pane_index}"
 	if is_restoring_pane_contents && pane_contents_file_exists "$pane_id"; then
 		local pane_creation_command="$(pane_creation_command "$session_name" "$window_number" "$pane_index")"
-		tmux split-window -t "${session_name}:${window_number}" -c "$dir" "$pane_creation_command"
+		tmux split-window -t "${session_name}:${window_number}" -c "$(escape_formats "$dir")" "$pane_creation_command"
 	else
-		tmux split-window -t "${session_name}:${window_number}" -c "$dir"
+		tmux split-window -t "${session_name}:${window_number}" -c "$(escape_formats "$dir")"
 	fi
 	# minimize window so more panes can fit
 	tmux resize-pane -t "${session_name}:${window_number}" -U "999"
@@ -299,7 +303,7 @@ restore_pane() {
 			new_session "$session_name" "$window_number" "$dir" "$pane_index"
 		fi
 		# set pane title
-		tmux select-pane -t "$session_name:$window_number.$pane_index" -T "$pane_title"
+		tmux select-pane -t "$session_name:$window_number.$pane_index" -T "$(escape_formats "$pane_title")"
 	done < <(printf '%s\n' "$pane" | cut -f1-10)
 }
 
@@ -394,7 +398,7 @@ restore_window_properties() {
 			# option. `rename-window` is an extra command in some scenarios, but we
 			# opted for always doing it to keep the code simple.
 			window_name="$(remove_first_char "$window_name")"
-			tmux rename-window -t "${session_name}:${window_number}" "$window_name"
+			tmux rename-window -t "${session_name}:${window_number}" "$(escape_formats "$window_name")"
 			if [ "${automatic_rename}" = ":" ]; then
 				tmux set-option -u -t "${session_name}:${window_number}" automatic-rename
 			else
@@ -406,12 +410,12 @@ restore_window_properties() {
 restore_all_pane_processes() {
 	if restore_pane_processes_enabled; then
 		local pane_full_command
-		awk 'BEGIN { FS="\t"; OFS="\t" } /^pane/ && $2 != "" && $11 !~ "^:$" { print $2, $3, $6, $8, ":" $10, $11; }' "$RESTORE_LAYOUT_FILE" |
-			while IFS=$d read -r session_name window_number pane_index dir pane_command pane_full_command; do
+		# More than 11 fields: the command has a tab, so it can't be typed.
+		awk 'BEGIN { FS="\t"; OFS="\t" } /^pane/ && $2 != "" && NF == 11 && $11 !~ "^:$" { print $2, $3, $6, $8, $11; }' "$RESTORE_LAYOUT_FILE" |
+			while IFS=$d read -r session_name window_number pane_index dir pane_full_command; do
 				dir="$(remove_first_char "$dir")"
-				pane_command="$(remove_first_char "$pane_command")"
 				pane_full_command="$(remove_first_char "$pane_full_command")"
-				restore_pane_process "$pane_full_command" "$session_name" "$window_number" "$pane_index" "$dir" "$pane_command"
+				restore_pane_process "$pane_full_command" "$session_name" "$window_number" "$pane_index" "$dir"
 			done
 	fi
 }

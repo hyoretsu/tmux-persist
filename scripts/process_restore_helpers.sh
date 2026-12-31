@@ -13,9 +13,8 @@ restore_pane_process() {
 	local window_number="$3"
 	local pane_index="$4"
 	local dir="$5"
-	local pane_command="$6"
 	local command inline_strategy
-	if _process_should_be_restored "$pane_full_command" "$session_name" "$window_number" "$pane_index" "$pane_command"; then
+	if _process_should_be_restored "$pane_full_command" "$session_name" "$window_number" "$pane_index"; then
 		# Purely cosmetic (so an attached client visually follows along as
 		# processes relaunch pane by pane) - send-keys below already targets
 		# the pane directly by its full "session:window.pane" address, so
@@ -35,7 +34,7 @@ restore_pane_process() {
 		# from the snapshot is quoted. Only inline strategies, which the user
 		# wrote, are typed as they are. A command that can't be typed safely is
 		# not restored.
-		inline_strategy="$(_get_inline_strategy "$pane_full_command" "$pane_command")" || return # might not be defined
+		inline_strategy="$(_get_inline_strategy "$pane_full_command")" || return # might not be defined
 		if [ -n "$inline_strategy" ]; then
 			# inline strategy exists
 			# check for additional "expansion" of inline strategy, e.g. `vim` to `vim -S`
@@ -71,14 +70,21 @@ restore_pane_process() {
 #
 # The save strategies lose the original quotes, so words are split at spaces. The
 # exception is linux_procfs, which saves bash's "%q " output. If $2 looks like
-# that, $1 is unescaped first, which keeps the original words.
+# that, a backslash in $1 is removed and the character after it is kept. Whichever
+# way the text is read, every word is checked and quoted the same.
 _quote_saved_words() {
 	printf '%s\n' "$2" "$1" | LC_ALL=C awk -v charmap="$(locale charmap 2>/dev/null)" '
 		function end_word(   i, c, quoted, rest) {
 			if (!in_word) return
 			rest = word
-			if (charmap == "UTF-8") gsub(/\302[\240-\277]|[\303-\364][\200-\277]+/, "", rest)
-			if (rest ~ /[\200-\377]/) failed = 1
+			if (charmap == "UTF-8") {
+				# Complete characters only: a shell reads the bytes of any other
+				# sequence one by one. \302\200 to \302\237 are control characters.
+				gsub(/\302[\240-\277]|[\303-\337][\200-\277]/, " ", rest)
+				gsub(/\340[\240-\277][\200-\277]|\355[\200-\237][\200-\277]|[\341-\354\356\357][\200-\277][\200-\277]/, " ", rest)
+				gsub(/\360[\220-\277][\200-\277][\200-\277]|[\361-\363][\200-\277][\200-\277][\200-\277]|\364[\200-\217][\200-\277][\200-\277]/, " ", rest)
+			}
+			if (rest ~ /[\001-\037\177-\377]/) failed = 1
 			# Unsafe only in some places: "=" and "%" first in a word, "=" in the
 			# command name (an assignment), "==" and ":=" (zsh).
 			if (word ~ /^[A-Za-z0-9_@%+=:,.\/-]+$/ && word !~ /^[=%]|==|:=/ && (count || word !~ /=/)) {
@@ -100,32 +106,16 @@ _quote_saved_words() {
 			escaped = /^((\\[] !"#$&\047()*,;<>?[\\^`{|}~]|\$\047([^\047\\]|\\.)*\047|\047\047|[^] !"$&\047()*;<>?[\\^`{|}])+ )+$/
 			next
 		}
-		NR > 2 || /[\001-\037\177]/ { failed = 1; exit }
+		NR > 2 { failed = 1; exit }
 		{
 			for (i = 1; i <= length($0); i++) {
 				c = substr($0, i, 1)
-				if (c == " " && !ansi) { end_word(); continue }
+				if (c == " ") { end_word(); continue }
+				# "%q" only uses $\047...\047 for characters that are refused anyway.
+				if (escaped && c == "$") { failed = 1; exit }
 				in_word = 1
-				if (escaped && c == "\\") {
-					c = substr($0, ++i, 1)
-					# Inside $\047...\047, letters and codes below 200 (octal) are
-					# control characters. The others are bytes of a UTF-8 character.
-					if (ansi && c ~ /[2-3]/) {
-						c = sprintf("%c", c * 64 + substr($0, i + 1, 1) * 8 + substr($0, i + 2, 1))
-						i += 2
-					} else if (ansi && c ~ /[A-Za-z0-9]/) {
-						failed = 1
-						exit
-					}
-				} else if (escaped && c == "$") {
-					ansi = 1
-					i++
-					c = ""
-				} else if (escaped && c == "\047") {
-					# closes $\047, or is one half of an empty word
-					ansi = 0
-					c = ""
-				}
+				if (escaped && c == "\\") c = substr($0, ++i, 1)
+				else if (escaped && c == "\047") c = "" # half of an empty word
 				word = word c
 			}
 			end_word()
@@ -139,7 +129,6 @@ _process_should_be_restored() {
 	local session_name="$2"
 	local window_number="$3"
 	local pane_index="$4"
-	local pane_command="$5"
 	if is_pane_registered_as_existing "$session_name" "$window_number" "$pane_index"; then
 		# Scenario where pane existed before restoration, so we're not
 		# restoring the proces either.
@@ -149,7 +138,7 @@ _process_should_be_restored() {
 		return 1
 	elif _restore_all_processes; then
 		return 0
-	elif _process_on_the_restore_list "$pane_full_command" "$pane_command"; then
+	elif _process_on_the_restore_list "$pane_full_command"; then
 		return 0
 	else
 		return 1
@@ -167,14 +156,13 @@ _restore_all_processes() {
 
 _process_on_the_restore_list() {
 	local pane_full_command="$1"
-	local pane_command="$2"
 	# TODO: make this work without eval
 	eval set $(_restore_list)
 	local proc
 	local match
 	for proc in "$@"; do
 		match="$(_get_proc_match_element "$proc")"
-		if _proc_matches_full_command "$pane_full_command" "$match" "$pane_command"; then
+		if _proc_matches_full_command "$pane_full_command" "$match"; then
 			return 0
 		fi
 	done
@@ -184,7 +172,6 @@ _process_on_the_restore_list() {
 _proc_matches_full_command() {
 	local pane_full_command="$1"
 	local match="$2"
-	local pane_command="$3" # might not be defined
 	if _proc_starts_with_tildae "$match"; then
 		match="$(remove_first_char "$match")"
 		# regex matching the command makes sure `$match` string is somewhere in the command string
@@ -200,26 +187,12 @@ _proc_matches_full_command() {
 		# launch (e.g. `/opt/claude-code/bin/claude`, produced when a small PATH
 		# wrapper exec's the real binary) still matches a bare entry like
 		# `claude` on the restore list.
-		_program_path_has_space "$pane_full_command" "$pane_command" && return 1
 		local command_basename="$(_command_basename "$pane_full_command")"
 		if [[ "$command_basename" =~ (^${match} ) ]] || [[ "$command_basename" =~ (^${match}$) ]]; then
 			return 0
 		fi
 	fi
 	return 1
-}
-
-# `/opt/top secret/deploy 200` looks like `/opt/top` with arguments. The name tmux
-# saw running tells them apart where it is the executable's (macOS). On Linux tmux
-# also cuts it at the space ("top"), so there the command still matches `top`.
-_program_path_has_space() {
-	local pane_full_command="$1"
-	local pane_command="$2"
-	local rest="${pane_full_command#* } "
-	local path=" ${rest%%"/$pane_command "*}"
-	[ -n "$pane_command" ] &&
-		[ "$(_command_basename "$pane_full_command")" != "$pane_command" ] &&
-		[ "$path" != " $rest" ] && [[ "$path" != *" /"* ]]
 }
 
 _get_proc_match_element() {
@@ -239,7 +212,9 @@ _get_command_arguments() {
 	if _proc_starts_with_tildae "$match"; then
 		match="$(remove_first_char "$match")"
 	fi
-	echo "$pane_full_command" | sed "s,^.*${match}[^ ]* *,,"
+	# The delimiter is a control character, as $match may contain any other.
+	local delimiter=$'\002'
+	printf '%s\n' "$pane_full_command" | sed "s${delimiter}^.*${match}[^ ]* *${delimiter}${delimiter}"
 }
 
 _get_proc_restore_command() {
@@ -249,23 +224,19 @@ _get_proc_restore_command() {
 	local restore_element="$(_get_proc_restore_element "$proc")"
 	if [[ "$restore_element" =~ " ${inline_strategy_arguments_token}" ]]; then
 		# replaces "*" with command arguments
-		local command_arguments="$(_get_command_arguments "$pane_full_command" "$match")"
+		local command_arguments
+		command_arguments="$(_get_command_arguments "$pane_full_command" "$match")" || return
 		command_arguments="$(_quote_saved_words "$command_arguments" "$pane_full_command")" || return
 		local before="${restore_element%%"$inline_strategy_arguments_token"*}"
 		local after="${restore_element#*"$inline_strategy_arguments_token"}"
-		# Quotes don't protect the arguments if "*" is itself inside quotes.
-		if [[ "$command_arguments" == *\'* ]] && _ends_inside_quotes "$before"; then
-			return 1
-		fi
-		echo "${before}${command_arguments}${after}"
+		# Quotes don't protect the arguments if "*" may itself be inside quotes.
+		case "$command_arguments" in
+			*\'*) case "$before" in *[\'\"\`\\]*) return 1 ;; esac ;;
+		esac
+		printf '%s\n' "${before}${command_arguments}${after}"
 	else
 		echo "$restore_element"
 	fi
-}
-
-# Removes everything that is complete, so only an unclosed quote is left.
-_ends_inside_quotes() {
-	[ -n "$(echo "$1" | sed -E "s/[^\"'\`\\\\]|\\\\.|'[^']*'|\"([^\"\\\\]|\\\\.)*\"|\`[^\`]*\`//g")" ]
 }
 
 _restore_list() {
@@ -285,7 +256,6 @@ _proc_starts_with_tildae() {
 
 _get_inline_strategy() {
 	local pane_full_command="$1"
-	local pane_command="$2"
 	# TODO: make this work without eval
 	eval set $(_restore_list)
 	local proc
@@ -293,7 +263,7 @@ _get_inline_strategy() {
 	for proc in "$@"; do
 		if [[ "$proc" =~ "$inline_strategy_token" ]]; then
 			match="$(_get_proc_match_element "$proc")"
-			if _proc_matches_full_command "$pane_full_command" "$match" "$pane_command"; then
+			if _proc_matches_full_command "$pane_full_command" "$match"; then
 				_get_proc_restore_command "$pane_full_command" "$proc" "$match" || return
 			fi
 		fi
@@ -314,17 +284,25 @@ _strategy_exists() {
 _get_command_strategy() {
 	local pane_full_command="$1"
 	local command="$(_just_command "$pane_full_command")"
-	local strategy="$(get_tmux_option "${restore_process_strategy_option}${command}" "")"
+	local strategy="$(_get_strategy_option "$command")"
 	if [ -z "$strategy" ]; then
 		# Fall back to the executable's basename so an absolute-path launch
 		# (exec-wrapper packaging) resolves the strategy registered for the
 		# bare command name (e.g. `claude` -> `claude_session.sh`).
 		local command_basename="$(_command_basename "$pane_full_command")"
 		if [ "$command_basename" != "$command" ]; then
-			strategy="$(get_tmux_option "${restore_process_strategy_option}${command_basename}" "")"
+			strategy="$(_get_strategy_option "$command_basename")"
 		fi
 	fi
 	echo "$strategy"
+}
+
+# tmux expands formats in an option's name, so "#(cmd)" in it runs cmd.
+_get_strategy_option() {
+	case "$1" in
+		*[!A-Za-z0-9_./+@-]*) ;;
+		*) get_tmux_option "${restore_process_strategy_option}$1" "" ;;
+	esac
 }
 
 _just_command() {

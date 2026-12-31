@@ -13,3 +13,7 @@ expected:
 
 Only the following variables and special chars are allowed:
 `$HOME`, `$HOSTNAME`, and `~`.
+
+Snapshot files are always readable by your user only. The folder itself is made
+private (`0700`) if the plugin creates it or it is the default one, but the
+permissions of an existing folder set with `@persist-dir` are never changed.

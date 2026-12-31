@@ -26,7 +26,7 @@ Multiple keys can be given, space-separated. See also
 | Option | Default | Description |
 |---|---|---|
 | `@persist-processes` | `''` | Extra programs to restore. A space-separated list (`'mosh-server irb'`); `':all:'` restores everything; `'false'` restores nothing. |
-| `@persist-default-processes` | `vi vim view nvim emacs man less more tail top htop irssi weechat mutt` | The built-in allow-list of programs restored by default. Override to change it. |
+| `@persist-default-processes` | `vi vim view nvim emacs man less more tail top htop irssi weechat mutt claude codex copilot cursor-agent agy gemini opencode` | The built-in allow-list of programs restored by default (includes AI agent CLIs, see [restoring_agent_sessions.md](restoring_agent_sessions.md)). Override to change it. |
 | `@persist-strategy-<program>` | — | Per-program restore strategy, e.g. `set -g @persist-strategy-vim 'session'`. |
 | `@persist-save-command-strategy` | `ps` | How a pane's full command line is detected at save time. |
 
@@ -48,6 +48,7 @@ See [restoring pane contents](restoring_pane_contents.md).
 |---|---|---|
 | `@persist-dir` | `~/.tmux/persist` (or `$XDG_DATA_HOME/tmux/persist`) | Where snapshots are stored. `$HOME`, `$HOSTNAME` and `~` are expanded; see [save dir](save_dir.md). |
 | `@persist-snapshot-format` | `together` | `'together'`: one `<session>_<ts>.tgz` per snapshot. `'separate'`: a `<session>_<ts>.txt` layout plus a `<session>_<ts>_pane_contents.tgz`. Restore auto-detects either. |
+| `@persist-skip-unchanged` | `on` | Skip writing a snapshot whose content is identical to the session's latest one; the existing snapshot's mtime is refreshed instead. `'off'` always writes a new snapshot. |
 
 ## Retention
 
@@ -62,6 +63,7 @@ See [restoring pane contents](restoring_pane_contents.md).
 |---|---|---|
 | `@persist-save-on-exit` | `on` | Auto-save on `client-detached` and `session-closed` (detach, disconnect, exit). `'off'` removes the hooks. |
 | `@persist-auto-restore` | `on` | Auto-restore a session's contents when a session of that name is created. `'off'` removes the hook. |
+| `@persist-save-unnamed` | `on` | Save sessions with no explicit name (numeric tmux names like `0`, `1`, …). On by default so nothing is ever silently skipped; `'off'` skips them to avoid persist-dir clutter, since their auto-assigned name usually matches nothing on restore. |
 
 See [automatic saving and restoring](auto_save_and_restore.md), which also
 covers saving on `Ctrl-d` via shell integration.

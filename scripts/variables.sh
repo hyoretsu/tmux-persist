@@ -7,9 +7,17 @@ default_restore_key="C-r"
 restore_option="@persist-restore"
 restore_path_option="@persist-restore-script-path"
 
+# Legacy option names tmux-continuum reads to find a save/restore script to
+# invoke - the periodic timer for save, boot-time for restore. Exposed for
+# cross-compat; see scripts/continuum_save_compat.sh and
+# scripts/continuum_restore_compat.sh for why these aren't just
+# save_path_option/restore_path_option again.
+continuum_save_path_option="@resurrect-save-script-path"
+continuum_restore_path_option="@resurrect-restore-script-path"
+
 # default processes that are restored
 default_proc_list_option="@persist-default-processes"
-default_proc_list='vi vim view nvim emacs man less more tail top htop irssi weechat mutt'
+default_proc_list='vi vim view nvim emacs man less more tail top htop irssi weechat mutt claude codex copilot cursor-agent agy gemini opencode'
 
 # User defined processes that are restored
 #  'false' - nothing is restored
@@ -68,6 +76,13 @@ default_max_snapshots="0"
 snapshot_format_option="@persist-snapshot-format"
 default_snapshot_format="together"
 
+# Skip writing a new snapshot when a session's content (layout + pane contents)
+# is byte-identical to its latest snapshot. The existing snapshot's mtime is
+# refreshed instead, so age-based pruning keeps it alive without piling up
+# duplicate files on every detach. Set to 'off' to always write a new snapshot.
+skip_unchanged_option="@persist-skip-unchanged"
+default_skip_unchanged="on"
+
 # Automatically save when a client detaches or a session is closed. This covers
 # detaching (prefix + d), disconnecting (terminal closed) and exiting a session
 # (Ctrl-d out of the last pane). Set to 'off' to disable.
@@ -78,6 +93,26 @@ default_save_on_exit="on"
 # is created. Set to 'off' to disable.
 auto_restore_option="@persist-auto-restore"
 default_auto_restore="on"
+
+# Save sessions that have no explicit name. tmux names an unnamed session with a
+# number (0, 1, 2, ...), so these are usually throwaway sessions whose numeric
+# name won't match anything on restore - but a session can also be
+# deliberately, explicitly named something that happens to look numeric (a
+# ticket number, a port, a year), and there is no way to tell the two apart
+# with certainty (see is_session_unnamed). Saved by default, like any other
+# session, so nothing is ever silently dropped out of the box; set to 'off' to
+# skip genuinely-unnamed sessions and reduce persist-dir clutter, accepting
+# the narrow residual risk that a deliberately-numeric name coincidentally
+# matching its own session gets skipped too (a warning covers that case - see
+# save_session).
+save_unnamed_option="@persist-save-unnamed"
+default_save_unnamed="on"
+
+# Internal marker (set per session, not user-facing): whether save_session()
+# has already warned about skipping this specific unnamed session, so a
+# long-lived throwaway session only warns once instead of on every
+# detach/close.
+unnamed_warned_option="@persist-unnamed-warned"
 
 # Internal marker (set per server) so the one-time restore of sessions that
 # already exist when the plugin loads runs only once, not on every reload.

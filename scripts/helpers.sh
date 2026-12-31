@@ -35,16 +35,20 @@ get_tmux_option() {
 }
 
 # Ensures a message is displayed for 5 seconds in tmux prompt.
-# Does not override the 'display-time' tmux option.
+# Does not override the 'display-time' tmux option. Returns whether the
+# message actually landed in tmux's own message log, so a caller can tell if
+# it had a client to show up in - `-t` picks WHICH session/client context to
+# use, it does not manufacture a client: with zero clients attached anywhere
+# on the server (a real, common state for a headless auto-save),
+# display-message can fail ("no current client") without ever logging
+# anything. This can't be detected from its exit status alone - confirmed
+# empirically that it can print that error to stderr and still exit 0 - so
+# the log is checked directly instead.
+# $2 (display_duration) and $3 (target session) are both optional.
 display_message() {
 	local message="$1"
-
-	# display_duration defaults to 5 seconds, if not passed as an argument
-	if [ "$#" -eq 2 ]; then
-		local display_duration="$2"
-	else
-		local display_duration="5000"
-	fi
+	local display_duration="${2:-5000}"
+	local target="$3"
 
 	# saves user-set 'display-time' option
 	local saved_display_time=$(get_tmux_option "display-time" "750")
@@ -52,11 +56,19 @@ display_message() {
 	# sets message display time to 5 seconds
 	tmux set-option -gq display-time "$display_duration"
 
-	# displays message
-	tmux display-message "$message"
+	# displays message - explicitly targeted at $target when given, instead of
+	# relying on tmux's ambient "current client" resolution, which is
+	# ambiguous when more than one client is attached
+	if [ -n "$target" ]; then
+		tmux display-message -t "$target" "$message" 2>/dev/null
+	else
+		tmux display-message "$message" 2>/dev/null
+	fi
 
 	# restores original 'display-time' value
 	tmux set-option -gq display-time "$saved_display_time"
+
+	tmux show-messages 2>/dev/null | \grep -qF -- "$message"
 }
 
 
@@ -230,6 +242,25 @@ is_session_grouped() {
 	[[ "$GROUPED_SESSIONS" == *"${d}${session_name}${d}"* ]]
 }
 
+# tmux gives a session created without an explicit name (e.g. plain `tmux` or
+# `tmux new`) a name equal to its own internal session_id counter (tmux's
+# session.c: name = str(id)). That id is a server-lifetime, monotonic,
+# never-reused counter, exposed as #{session_id} (formatted "$N") - so
+# comparing the name against the session's OWN id is a far more reliable
+# signal than pattern-matching the name alone: it's exact for genuine
+# auto-naming, and only false-positives if a user's chosen numeric name
+# happens to equal that specific session's hidden counter value - only
+# plausible for small numbers early in a server's life.
+# A deliberately-named port/year/ticket number (e.g. "8080", "2026") can't
+# coincidentally collide with an unrelated internal counter like that.
+is_session_unnamed() {
+	local session_name="$1"
+	[[ "$session_name" =~ ^[0-9]+$ ]] || return 1
+	local session_id
+	session_id="$(tmux display-message -p -t "$session_name" -F '#{session_id}' 2>/dev/null)"
+	[ "$session_name" = "${session_id#\$}" ]
+}
+
 # pane content file helpers
 
 # A snapshot stores a session's layout and (optionally) its pane contents. Two
@@ -263,12 +294,69 @@ snapshot_companion_file() {
 	echo "${1%.*}_pane_contents.tgz"
 }
 
+# Per-session sidecar storing the content hash of the latest snapshot, sibling
+# to the "<session>_last" symlink (e.g. "<session>_last.hash"). Used to skip
+# writing duplicate snapshots when content is unchanged.
+snapshot_hash_file() {
+	echo "$(last_session_file "$1").hash"
+}
+
+# Reads stdin and prints a content hash. Prefers sha1sum, then shasum (macOS),
+# falling back to POSIX cksum so the suite has no hard dependency on coreutils.
+hash_stdin() {
+	if command -v sha1sum >/dev/null 2>&1; then
+		sha1sum | cut -d' ' -f1
+	elif command -v shasum >/dev/null 2>&1; then
+		shasum | cut -d' ' -f1
+	else
+		cksum | cut -d' ' -f1
+	fi
+}
+
+# Content hash of a staging tree (./layout + ./pane_contents/). Independent of
+# file mtimes and pane-file order, so identical session state hashes identically
+# across saves. Pane filenames are folded in so a pane remap counts as a change.
+snapshot_content_hash() {
+	local staging="$1"
+	{
+		printf 'layout\0'
+		cat "$staging/layout" 2>/dev/null
+		printf '\0'
+		if [ -d "$staging/pane_contents" ]; then
+			find "$staging/pane_contents" -type f 2>/dev/null | LC_ALL=C sort |
+				while IFS= read -r f; do
+					printf '%s\0' "${f#"$staging"/}"
+					cat "$f"
+					printf '\0'
+				done
+		fi
+	} | hash_stdin
+}
+
 # Writes the staged ./layout (+ ./pane_contents/) out as a snapshot, in the
 # configured format, and points the session's "last" symlink at it.
 snapshot_create() {
 	local session="$1"
 	local primary="$(session_file_path "$session")"
 	local staging="$(persist_dir)/save"
+	local hash_file="$(snapshot_hash_file "$session")"
+	local new_hash="$(snapshot_content_hash "$staging")"
+
+	# Skip writing a duplicate snapshot when content matches the latest one.
+	# Refresh the existing snapshot's mtime so age-based pruning keeps it alive,
+	# and leave the "last" pointer untouched.
+	if [ "$(get_tmux_option "$skip_unchanged_option" "$default_skip_unchanged")" = "on" ]; then
+		local last="$(last_session_file "$session")"
+		if [ -e "$last" ] && [ "$new_hash" = "$(cat "$hash_file" 2>/dev/null)" ]; then
+			local target="$(readlink "$last")"
+			touch -h "$last" 2>/dev/null
+			touch "$(persist_dir)/$target" 2>/dev/null
+			local companion="$(persist_dir)/$(snapshot_companion_file "$target")"
+			[ -f "$companion" ] && touch "$companion"
+			return
+		fi
+	fi
+
 	if [ "$(snapshot_format)" = "separate" ]; then
 		cp "$staging/layout" "$primary"
 		if [ -n "$(find "$staging/pane_contents" -type f -print 2>/dev/null | head -1)" ]; then
@@ -277,7 +365,34 @@ snapshot_create() {
 	else
 		tar czf "$primary" -C "$staging" .
 	fi
-	ln -fs "$(basename "$primary")" "$(last_session_file "$session")"
+	# Only repoint "last" at a non-empty snapshot, and only then record its
+	# hash. A 0-byte primary means the save was interrupted/failed (e.g. the
+	# tmux socket vanished mid-save); the previous good pointer must survive
+	# instead of being clobbered with a file that makes restore fail - and, on
+	# auto-restore, can make tmux exit immediately. Skipping the hash write too
+	# means the next save retries for real instead of skip_unchanged matching
+	# a hash that was never actually persisted. (tmux-resurrect#115, #403)
+	if [ -s "$primary" ]; then
+		ln -fs "$(basename "$primary")" "$(last_session_file "$session")"
+		printf '%s\n' "$new_hash" > "$hash_file"
+	else
+		rm -f "$primary"
+		# "separate" format may have already written a companion pane-contents
+		# archive for this same (now-discarded) primary before we got here -
+		# nothing else ever removes it (remove_old_backups()'s pruning glob only
+		# matches a companion alongside a surviving primary of the same
+		# timestamp), so it would otherwise leak on disk forever.
+		rm -f "$(snapshot_companion_file "$primary")"
+	fi
+}
+
+# True if the session's "last" snapshot exists and is non-empty. A dangling
+# pointer or a 0-byte (corrupt/interrupted) snapshot is treated as no snapshot,
+# so restore skips gracefully instead of failing. (tmux-resurrect#403, #115)
+snapshot_valid() {
+	local session="$1"
+	local last="$(last_session_file "$session")"
+	[ -f "$last" ] && [ -s "$last" ]
 }
 
 # Populates the restore staging area (./layout, ./pane_contents/) from a
@@ -320,17 +435,37 @@ _PERSIST_DIR="$(persist_dir)"
 # A single timestamp shared by every session saved in one save run.
 _PERSIST_TIMESTAMP="$(date +"%Y%m%dT%H%M%S")"
 
+# tmux session names may contain "/", which is not safe as a bare filename
+# component: embedded unescaped, it turns into an unintended directory
+# separator under persist_dir and the save silently fails for that session.
+# Encode it so the on-disk name always stays a single path segment. "%" is
+# escaped first so the encoding stays collision-free: without this, a session
+# literally named "a%2Fb" and a session named "a/b" would both sanitize to
+# the same string and share a snapshot.
+_sanitize_session_for_path() {
+	local s="${1//%/%25}"
+	echo "${s//\//%2F}"
+}
+
+# Reverses _sanitize_session_for_path, e.g. to recover a real session name
+# from a "<sanitized>_last" filename. Order matters: undo "%2F" before "%25"
+# (mirrors encoding "%" before "/", so the round trip is exact).
+_unsanitize_session_from_path() {
+	local s="${1//%2F//}"
+	echo "${s//%25/%}"
+}
+
 # Per-session snapshot file, e.g. "<persist-dir>/cubari_20260619T182833.tgz".
 # The session name is the file's prefix so each session is stored separately.
 session_file_path() {
-	local session="$1"
+	local session="$(_sanitize_session_for_path "$1")"
 	echo "$(persist_dir)/${session}_${_PERSIST_TIMESTAMP}.$(snapshot_extension)"
 }
 
 # Symlink pointing at the latest snapshot for a session, e.g.
 # "<persist-dir>/cubari_last".
 last_session_file() {
-	local session="$1"
+	local session="$(_sanitize_session_for_path "$1")"
 	echo "$(persist_dir)/${session}_last"
 }
 
@@ -340,7 +475,10 @@ pane_contents_dir() {
 
 pane_contents_file() {
 	local save_or_restore="$1"
-	local pane_id="$2"
+	# pane_id is "<session>:<window>.<pane>"; window/pane indices are always
+	# numeric, so any "/" or "%" in it can only come from the session name -
+	# safe to sanitize the whole string the same way session names are.
+	local pane_id="$(_sanitize_session_for_path "$2")"
 	echo "$(pane_contents_dir "$save_or_restore")/pane-${pane_id}"
 }
 
@@ -356,7 +494,9 @@ pane_contents_file_exists() {
 # every snapshot is removed the "last" symlink ends up dangling, meaning the
 # whole session is stale - so its pointer is dropped too.
 remove_old_backups() {
-	local session="$1"
+	# $1 is a raw (unsanitized) session name, matching session_file_path() and
+	# last_session_file() - sanitize once, here, rather than at each use below.
+	local session="$(_sanitize_session_for_path "$1")"
 	local delete_after="$(get_tmux_option "$delete_backup_after_option" "$default_delete_backup_after")"
 	local max_snapshots="$(get_tmux_option "$max_snapshots_option" "$default_max_snapshots")"
 	shopt -s nullglob
@@ -385,9 +525,12 @@ remove_old_backups() {
 		fi
 		i=$((i + 1))
 	done
-	local last_link="$(last_session_file "$session")"
+	# $session is already sanitized above; build the path directly instead of
+	# going through last_session_file()/snapshot_hash_file(), which would
+	# sanitize a second time and produce the wrong (double-encoded) path.
+	local last_link="$(persist_dir)/${session}_last"
 	if [ -L "$last_link" ] && [ ! -e "$last_link" ]; then
-		rm -f "$last_link"
+		rm -f "$last_link" "${last_link}.hash"
 	fi
 }
 
@@ -398,7 +541,10 @@ prune_all_old_backups() {
 	for link in "$(persist_dir)/"*_last; do
 		session="$(basename "$link")"
 		session="${session%_last}"
-		remove_old_backups "$session"
+		# The filename is already sanitized; recover the real session name so
+		# remove_old_backups() (which sanitizes its raw-name argument itself)
+		# doesn't double-encode it.
+		remove_old_backups "$(_unsanitize_session_from_path "$session")"
 	done
 }
 
@@ -437,6 +583,14 @@ migrate_legacy_snapshots() {
 		awk -F'\t' -v s="$session" \
 			'($1=="pane"||$1=="window"||$1=="grouped_session") && $2==s' \
 			"$old_file" > "$dir/save/layout"
+		# $session is intentionally left raw (unsanitized) here: this glob
+		# matches files extracted from the *old* tmux-resurrect archive, which
+		# itself embedded the raw session name unsanitized. If $session
+		# contains "/", those legacy files were already misplaced by that
+		# older bug at capture time (nested instead of flat) - sanitizing the
+		# glob on this side wouldn't find them. nullglob (set above) means
+		# this just skips migrating pane contents for that session rather
+		# than erroring; the layout itself still migrates via the awk step.
 		for pc in "$work/pane_contents/pane-${session}:"*; do
 			mkdir -p "$dir/save/pane_contents"
 			cp "$pc" "$dir/save/pane_contents/"

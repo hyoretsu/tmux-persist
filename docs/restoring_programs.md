@@ -1,5 +1,6 @@
 # Restoring programs
   - [General instructions](#general-instructions)
+  - [How a saved command is typed](#typed)
   - [Clarifications](#clarifications)
   - [Working with NodeJS](#nodejs)
   - [Restoring Mosh](#mosh)
@@ -49,6 +50,28 @@ contains space-separated list of additional programs to restore.
 
   This option is primarily useful for experimentation (e.g., to find out which
   program is recognized in a pane).
+
+### How a saved command is typed <a name="typed"></a>
+
+A command is restored by typing it into the pane's shell. Its arguments are data,
+so any word with a character that is special to a shell is quoted first. A saved
+`tail -f a;b` is typed as `tail -f 'a;b'`, and `b` is not run. Shell syntax
+belongs in the part of `@persist-processes` after `->`, which is typed as you
+wrote it: only the arguments that replace `*` are quoted.
+
+- The original quotes are not known, so an argument with a space is restored as
+  two arguments. The `linux_procfs` save strategy keeps such arguments whole.
+- Commands saved by the `gdb` save strategy are quoted too, so `~`, variables,
+  globs and quotes in them are no longer expanded.
+- A command is not restored if its arguments contain control characters (such as
+  a newline or an escape sequence), or non-ASCII characters while tmux runs in a
+  locale that is not UTF-8. A shell would take them as key presses.
+- A command is also not restored if `*` is inside quotes in the strategy, as in
+  `"~foo->sh -c 'foo *'"`, and an argument needs quotes of its own.
+- A program whose path has a space can be taken for another one:
+  `/opt/top secret/deploy` looks like `/opt/top` with an argument. On macOS the
+  name of the running program tells them apart. On Linux it does not, so the
+  command is typed, and the shell looks for `/opt/top`.
 
 ### Clarifications <a name="clarfications"></a>
 

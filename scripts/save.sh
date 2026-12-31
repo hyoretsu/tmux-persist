@@ -235,6 +235,9 @@ dump_panes() {
 				continue
 			fi
 			full_command="$(pane_full_command $pane_pid)"
+			# Only the first line belongs to the pane. The rest (an argument with a
+			# newline, or a second process) could forge a layout line.
+			full_command="${full_command%%$'\n'*}"
 			# The path is a single tab-delimited field and restore always quotes it
 			# (`-c "$dir"`), so it is stored verbatim. The old `echo $dir | sed
 			# 's/ /\ /'` both collapsed runs of whitespace (unquoted echo) and, with

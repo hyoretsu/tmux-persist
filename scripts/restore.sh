@@ -267,9 +267,8 @@ restore_pane() {
 	# later field left by one instead. A literal single-char awk FS doesn't
 	# have that problem - it keeps empty fields exactly where they are.
 	printf '%s\n' "$pane" | awk -F'\t' '{ exit ($2 == "") }' || return
-	while IFS=$d read line_type session_name window_number window_active window_flags pane_index pane_title dir pane_active pane_command pane_full_command; do
+	while IFS=$d read line_type session_name window_number window_active window_flags pane_index pane_title dir pane_active pane_command; do
 		dir="$(remove_first_char "$dir")"
-		pane_full_command="$(remove_first_char "$pane_full_command")"
 		if pane_exists "$session_name" "$window_number" "$pane_index"; then
 			if is_restoring_from_scratch; then
 				# overwrite the pane
@@ -301,7 +300,7 @@ restore_pane() {
 		fi
 		# set pane title
 		tmux select-pane -t "$session_name:$window_number.$pane_index" -T "$pane_title"
-	done < <(echo "$pane")
+	done < <(printf '%s\n' "$pane" | cut -f1-10)
 }
 
 restore_grouped_session() {
@@ -375,7 +374,8 @@ restore_all_panes() {
 	snapshot_extract "$RESTORE_SESSION"
 	RESTORE_LAYOUT_FILE="$(snapshot_layout_file "restore")"
 	detect_if_restoring_pane_contents  # sets a global variable
-	while read line; do
+	# "-r": a command ending in a backslash must not swallow the next line.
+	while read -r line; do
 		if is_line_type "pane" "$line"; then
 			restore_pane "$line"
 		fi
@@ -406,11 +406,12 @@ restore_window_properties() {
 restore_all_pane_processes() {
 	if restore_pane_processes_enabled; then
 		local pane_full_command
-		awk 'BEGIN { FS="\t"; OFS="\t" } /^pane/ && $2 != "" && $11 !~ "^:$" { print $2, $3, $6, $8, $11; }' "$RESTORE_LAYOUT_FILE" |
-			while IFS=$d read -r session_name window_number pane_index dir pane_full_command; do
+		awk 'BEGIN { FS="\t"; OFS="\t" } /^pane/ && $2 != "" && $11 !~ "^:$" { print $2, $3, $6, $8, ":" $10, $11; }' "$RESTORE_LAYOUT_FILE" |
+			while IFS=$d read -r session_name window_number pane_index dir pane_command pane_full_command; do
 				dir="$(remove_first_char "$dir")"
+				pane_command="$(remove_first_char "$pane_command")"
 				pane_full_command="$(remove_first_char "$pane_full_command")"
-				restore_pane_process "$pane_full_command" "$session_name" "$window_number" "$pane_index" "$dir"
+				restore_pane_process "$pane_full_command" "$session_name" "$window_number" "$pane_index" "$dir" "$pane_command"
 			done
 	fi
 }

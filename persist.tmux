@@ -69,10 +69,11 @@ set_save_on_exit_hooks() {
 set_auto_restore_hook() {
 	if [ "$(get_tmux_option "$auto_restore_option" "$default_auto_restore")" = "on" ]; then
 		# When a session is created, restore its saved contents (quietly: most new
-		# sessions have no snapshot). '#{hook_session_name}' is the new session's
-		# name. Replace, not append, to stay idempotent across config reloads.
+		# sessions have no snapshot). tmux pastes the value into a string that sh
+		# runs, so pass the session's id ("$12"), never its name. Replace, not
+		# append, to stay idempotent across config reloads.
 		tmux set-hook -g session-created \
-			"run-shell \"$CURRENT_DIR/scripts/restore.sh #{hook_session_name} quiet\"" 2>/dev/null
+			"run-shell \"$CURRENT_DIR/scripts/restore.sh '_session_id=#{hook_session}' quiet\"" 2>/dev/null
 	else
 		tmux set-hook -gu session-created 2>/dev/null
 	fi
@@ -87,9 +88,9 @@ restore_existing_sessions_once() {
 		# would clobber live sessions.
 		if [ "$(get_tmux_option "$initialized_option" "")" != "1" ]; then
 			tmux set-option -g "$initialized_option" 1
-			tmux list-sessions -F "#{session_name}" 2>/dev/null |
-				while IFS= read -r session; do
-					"$CURRENT_DIR/scripts/restore.sh" "$session" quiet
+			tmux list-sessions -F "#{session_id}" 2>/dev/null |
+				while IFS= read -r session_id; do
+					"$CURRENT_DIR/scripts/restore.sh" "_session_id=$session_id" quiet
 				done
 		fi
 	fi

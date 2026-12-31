@@ -47,6 +47,10 @@ RESTORE_LAYOUT_FILE=""
 #              re-restoring structure. Installed as a one-shot client-attached
 #              hook by restore_all_sessions() when no client is attached at
 #              bulk-restore time - see restore_focus_for_all_saved_sessions.
+#   _session_id=<id> - internal, not user-facing: restore the live session with
+#              this tmux id, whatever its name (it may be "all" or "quiet").
+#              Does nothing if that session is already gone, or if its name
+#              could not be used as a target: tmux reads "$1" as an id.
 # Each session is saved separately (files named "<session>_*"), so restore only
 # ever touches this one session. Without "all" or a session argument the
 # session the client is attached to is restored.
@@ -59,6 +63,11 @@ for arg in "$@"; do
 		quiet) RESTORE_QUIET="true" ;;
 		all) RESTORE_ALL="true" ;;
 		_deferred_focus_restore) RESTORE_DEFERRED_FOCUS="true" ;;
+		_session_id=*)
+			session_name_has_newline_or_tab "${arg#*=}" && exit 0
+			RESTORE_SESSION="$(tmux list-windows -t "${arg#*=}" -F "#{session_name}" 2>/dev/null | head -1)"
+			case "$RESTORE_SESSION" in ""|\$*) exit 0 ;; esac
+			;;
 		*) RESTORE_SESSION="$arg" ;;
 	esac
 done
@@ -179,7 +188,20 @@ pane_creation_command() {
 	# exit immediately and the pane (and possibly the session) would close.
 	local shell_command="$(tmux_default_command)"
 	[ -n "$shell_command" ] || shell_command="${SHELL:-/bin/sh}"
-	echo "cat '$(pane_contents_file "restore" "${1}:${2}.${3}")'; exec $shell_command"
+	# The path contains the session name. Quotes and backslashes are moved out of
+	# the single quotes so that any shell, fish included, reads them literally.
+	local file="$(pane_contents_file "restore" "${1}:${2}.${3}" | sed "s/['\\\\]/'\\\\&'/g")"
+	echo "cat '$file'; exec $shell_command"
+}
+
+# "new-session -s" expands formats, so an unescaped "#(cmd)" in a name runs cmd.
+# tmux before 2.7 does not expand them there, so it must get the name as it is.
+escape_session_name() {
+	[ "$(tmux -V | tr -dC '[:digit:]')" -lt 27 ] 2>/dev/null && { printf '%s\n' "$1"; return; }
+	case "$1" in
+		*"#("*|*"#{"*) printf '%s\n' "${1//\#/##}" ;;
+		*) printf '%s\n' "$1" ;;
+	esac
 }
 
 new_window() {
@@ -205,9 +227,9 @@ new_session() {
 	local pane_id="${session_name}:${window_number}.${pane_index}"
 	if is_restoring_pane_contents && pane_contents_file_exists "$pane_id"; then
 		local pane_creation_command="$(pane_creation_command "$session_name" "$window_number" "$pane_index")"
-		TMUX="" tmux -S "$(tmux_socket)" new-session -d -s "$session_name" -c "$dir" "$pane_creation_command"
+		TMUX="" tmux -S "$(tmux_socket)" new-session -d -s "$(escape_session_name "$session_name")" -c "$dir" "$pane_creation_command"
 	else
-		TMUX="" tmux -S "$(tmux_socket)" new-session -d -s "$session_name" -c "$dir"
+		TMUX="" tmux -S "$(tmux_socket)" new-session -d -s "$(escape_session_name "$session_name")" -c "$dir"
 	fi
 	# change first window number if necessary
 	local created_window_num="$(first_window_num)"
@@ -275,7 +297,7 @@ restore_grouped_session() {
 	local grouped_session="$1"
 	echo "$grouped_session" |
 	while IFS=$d read line_type grouped_session original_session alternate_window active_window; do
-		TMUX="" tmux -S "$(tmux_socket)" new-session -d -s "$grouped_session" -t "$original_session"
+		TMUX="" tmux -S "$(tmux_socket)" new-session -d -s "$(escape_session_name "$grouped_session")" -t "$original_session"
 	done
 }
 

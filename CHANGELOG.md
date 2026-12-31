@@ -33,6 +33,8 @@
   incomplete save is dropped and the previous snapshot stays. Such a save doesn't
   delete old snapshots either. Restore skips a missing or 0-byte snapshot
   instead of failing, which could close an auto-restored session immediately.
+- A manual save that could not save a session now names it instead of showing
+  "Tmux environment saved!".
 - Sessions named with a number that is also a window of the current session are now
   saved with their own panes.
 - Added `scripts/restore.sh all`, which restores every saved session in one pass,

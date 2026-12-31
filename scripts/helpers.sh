@@ -45,8 +45,11 @@ get_tmux_option() {
 # empirically that it can print that error to stderr and still exit 0 - so
 # the log is checked directly instead.
 # $2 (display_duration) and $3 (target session) are both optional.
+# The message is shown literally, so it may contain session names: tmux would
+# otherwise run a "#(cmd)" in it.
 display_message() {
-	local message="$1"
+	local message="${1//\#/##}"
+	message="${message//%/%%}"
 	local display_duration="${2:-5000}"
 	local target="$3"
 
@@ -68,7 +71,8 @@ display_message() {
 	# restores original 'display-time' value
 	tmux set-option -gq display-time "$saved_display_time"
 
-	tmux show-messages 2>/dev/null | \grep -qF -- "$message"
+	# Only up to the first "#" or "%": tmux may log these differently.
+	tmux show-messages 2>/dev/null | \grep -qF -- "${1%%[#%]*}"
 }
 
 
@@ -369,7 +373,8 @@ snapshot_content_hash() {
 }
 
 # Writes the staged ./layout (+ ./pane_contents/) out as a snapshot, in the
-# configured format, and points the session's "last" symlink at it.
+# configured format, and points the session's "last" symlink at it. Fails if the
+# session has no new or unchanged snapshot afterwards.
 # The body is a subshell, so the umask can't leak into the caller.
 snapshot_create() (
 	umask 077
@@ -393,7 +398,7 @@ snapshot_create() (
 			touch "$(persist_dir)/$target" 2>/dev/null
 			local companion="$(persist_dir)/$(snapshot_companion_file "$target")"
 			[ -f "$companion" ] && touch "$companion"
-			return
+			return 0
 		fi
 	fi
 
@@ -423,6 +428,7 @@ snapshot_create() (
 		# matches a companion alongside a surviving primary of the same
 		# timestamp), so it would otherwise leak on disk forever.
 		rm -f "$(snapshot_companion_file "$primary")"
+		return 1
 	fi
 )
 

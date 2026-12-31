@@ -5,4 +5,6 @@ start_spinner() {
 
 stop_spinner() {
 	kill $SPINNER_PID
+	# or its last message could replace the one shown after this
+	wait $SPINNER_PID 2>/dev/null
 }

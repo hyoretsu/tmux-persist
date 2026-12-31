@@ -325,7 +325,8 @@ check_staged_session() {
 }
 
 # Saves one session as a single snapshot file, "<session>_<timestamp>.tgz",
-# bundling its layout and (when enabled) its pane contents.
+# bundling its layout and (when enabled) its pane contents. Fails if the session was
+# not saved, except when "all" skips an unnamed one: the user asked for that.
 save_session() {
 	local session="$1"
 
@@ -360,12 +361,13 @@ save_session() {
 				tmux set-option -t "$target" "$unnamed_warned_option" 1 2>/dev/null
 			fi
 		fi
+		[ "$SAVE_ALL" = "true" ]
 		return
 	fi
 
 	local layout_file="$(snapshot_layout_file "save")"
 
-	session_name_has_newline_or_tab "$session" && return
+	session_name_has_newline_or_tab "$session" && return 1
 
 	# The staged files must be private, but the hook below gets the user's own umask.
 	local user_umask="$(umask)"
@@ -383,22 +385,31 @@ save_session() {
 	# Interrupted (e.g. the server is shutting down): keep the previous snapshot.
 	if [ "$staged" -ne 0 ]; then
 		rm -rf "$(persist_dir)/save"
-		return
+		return 1
 	fi
 
 	# Again, now that everything is listed: a forged line of the expected type
 	# passes the checks in dump_panes and dump_windows.
 	if session_name_has_newline_or_tab "$session"; then
 		rm -rf "$(persist_dir)/save"
-		return
+		return 1
 	fi
 
 	execute_hook "post-save-layout" "$layout_file"
 
 	snapshot_create "$session"
+	local created=$?
 
 	# remove the whole staging tree, not just its files
 	rm -rf "$(persist_dir)/save"
+	return "$created"
+}
+
+# Sessions that were requested but not saved, as "'a', 'b'".
+NOT_SAVED=""
+add_not_saved() {
+	# tmux up to 3.1 allows newlines and tabs in names
+	NOT_SAVED+="${NOT_SAVED:+, }'${1//[$'\n\t']/ }'"
 }
 
 save_all() {
@@ -416,12 +427,12 @@ save_all() {
 	if [ "$SAVE_ALL" = "true" ]; then
 		# Used by the auto-save-on-exit hooks: tmux gives no "current session"
 		# on detach, so save every live session to be safe.
-		tmux list-sessions -F "#{session_name}" 2>/dev/null |
-			while IFS= read -r session; do
-				save_session "$session"
-			done
+		# In a subshell, so that a user hook that exits can't end the whole save.
+		while IFS= read -r session; do
+			( save_session "$session" ) || add_not_saved "$session"
+		done < <(tmux list-sessions -F "#{session_name}" 2>/dev/null)
 	else
-		save_session "$SAVE_SESSION"
+		save_session "$SAVE_SESSION" || add_not_saved "$SAVE_SESSION"
 	fi
 
 	# Drop snapshots that are now too old, across all sessions.
@@ -437,12 +448,16 @@ show_output() {
 main() {
 	if supported_tmux_version_ok; then
 		if show_output; then
-			start_spinner "Saving..." "Tmux environment saved!"
+			start_spinner "Saving..." ""   # what to say at the end is not known yet
 		fi
 		save_all
 		if show_output; then
 			stop_spinner
-			display_message "Tmux environment saved!"
+			if [ -n "$NOT_SAVED" ]; then
+				display_message "tmux-persist: not saved: $NOT_SAVED"
+			else
+				display_message "Tmux environment saved!"
+			fi
 		fi
 	fi
 }

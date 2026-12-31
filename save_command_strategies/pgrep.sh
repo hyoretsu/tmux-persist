@@ -11,8 +11,15 @@ exit_safely_if_empty_ppid() {
 }
 
 full_command() {
-	\pgrep -lf -P "$PANE_PID" |
-		cut -d' ' -f2-
+	# Arguments are printed as they are, newlines included. The delimiter tells
+	# them from the end of the first process, which is the only one that is saved.
+	local delimiter="|$$-$RANDOM$RANDOM|"
+	local command="$(\pgrep -lf -d "$delimiter" -P "$PANE_PID")"
+	command="${command%%"$delimiter"*}"
+	case "$command" in
+		*$'\n'*) ;; # can't be restored
+		*) printf '%s\n' "${command#* }" ;;
+	esac
 }
 
 main() {

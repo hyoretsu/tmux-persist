@@ -235,16 +235,16 @@ dump_panes() {
 				continue
 			fi
 			full_command="$(pane_full_command $pane_pid)"
-			# Only the first line belongs to the pane. The rest (an argument with a
-			# newline, or a second process) could forge a layout line.
-			full_command="${full_command%%$'\n'*}"
+			# Never saved in part: a newline or tab would also forge a layout line
+			# or field.
+			case "$full_command" in *$'\n'*|*$'\t'*) full_command="" ;; esac
 			# The path is a single tab-delimited field and restore always quotes it
 			# (`-c "$dir"`), so it is stored verbatim. The old `echo $dir | sed
 			# 's/ /\ /'` both collapsed runs of whitespace (unquoted echo) and, with
 			# no /g, escaped only the first space - and the injected backslashes then
 			# became literal characters in the quoted restore path, so any path with a
 			# space (e.g. "/Volumes/El Gato") failed to restore. (tmux-resurrect#548)
-			echo "${line_type}${d}${session_name}${d}${window_number}${d}${window_active}${d}${window_flags}${d}${pane_index}${d}${pane_title}${d}${dir}${d}${pane_active}${d}${pane_command}${d}:${full_command}"
+			printf '%s\n' "${line_type}${d}${session_name}${d}${window_number}${d}${window_active}${d}${window_flags}${d}${pane_index}${d}${pane_title}${d}${dir}${d}${pane_active}${d}${pane_command}${d}:${full_command}"
 		done
 }
 

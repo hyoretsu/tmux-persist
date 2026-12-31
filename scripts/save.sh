@@ -354,9 +354,12 @@ save_session() {
 		# with a real client attached - gets another chance to actually show
 		# it, instead of the warning being silently lost to a save cycle
 		# nobody could have seen it in anyway.
-		if [ "$(tmux show-options -t "$session" -qv "$unnamed_warned_option" 2>/dev/null)" != "1" ]; then
-			if display_message "tmux-persist: skipped saving unnamed session '$session' - set @persist-save-unnamed on to save sessions like this" "" "$session"; then
-				tmux set-option -t "$session" "$unnamed_warned_option" 1 2>/dev/null
+		# An unnamed session's name is its id. As a target, the bare number could
+		# mean a window or pane of the current session.
+		local target="\$$session:"
+		if [ "$(tmux show-options -t "$target" -qv "$unnamed_warned_option" 2>/dev/null)" != "1" ]; then
+			if display_message "tmux-persist: skipped saving unnamed session '$session' - set @persist-save-unnamed on to save sessions like this" "" "$target"; then
+				tmux set-option -t "$target" "$unnamed_warned_option" 1 2>/dev/null
 			fi
 		fi
 		return

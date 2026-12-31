@@ -269,9 +269,10 @@ is_session_grouped() {
 is_session_unnamed() {
 	local session_name="$1"
 	[[ "$session_name" =~ ^[0-9]+$ ]] || return 1
-	local session_id
-	session_id="$(tmux display-message -p -t "$session_name" -F '#{session_id}' 2>/dev/null)"
-	[ "$session_name" = "${session_id#\$}" ]
+	# Looked up in the full list: as a target, a bare number can also mean a window
+	# or pane of the current session. If the list fails, the session gets saved.
+	tmux list-sessions -F '#{session_id} #{session_name}' 2>/dev/null |
+		\grep -qxF "\$$session_name $session_name"
 }
 
 # True when the name of the session that target $1 resolves to contains a newline

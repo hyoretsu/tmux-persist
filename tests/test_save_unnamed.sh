@@ -114,4 +114,33 @@ assert_file "$TEST_PERSIST_DIR/42_"*.tgz \
 assert_file "$TEST_PERSIST_DIR/42_last" "'42' has a last pointer"
 
 teardown
+
+# =====================================================================
+# As a target, a bare number can also mean a window or pane of the current
+# session. With windows 1 and 2 in the current session, its id must not be taken
+# for that of the sessions named "1" (unnamed) and "2" (named).
+# =====================================================================
+setup
+tmuxp set -g @persist-save-unnamed off
+
+unnamed="$(tmuxp new-session -dP -F '#{session_name}')"
+tmuxp new-session -d -s work
+tmuxp new-session -d -s 2
+assert_eq "$(tmuxp list-sessions -F '#{session_id} #{session_name}' | grep -cxF -e '$1 1' -e '$2 work' -e '$3 2')" "3" \
+	"sanity: 'work' has the id that '2' could be mistaken for"
+tmuxp new-window -d -t work:1
+tmuxp new-window -d -t work:2
+attach_control_client work   # makes "work" the current session
+
+save all
+assert_file "$TEST_PERSIST_DIR/2_last" "session named '2' is saved next to a window 2"
+assert_file "$TEST_PERSIST_DIR/work_last" "current session is saved"
+assert_no_file "$TEST_PERSIST_DIR/${unnamed}_last" "unnamed session is skipped next to a window $unnamed"
+assert_eq "$(tmuxp show-options -t "\$$unnamed:" -qv @persist-unnamed-warned)" "1" \
+	"the unnamed session itself is marked warned"
+assert_eq "$(tmuxp show-options -t work: -qv @persist-unnamed-warned)" "" \
+	"the current session is not marked warned"
+
+detach_all_control_clients
+teardown
 finish

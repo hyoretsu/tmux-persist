@@ -283,8 +283,8 @@ session_name_has_newline_or_tab() {
 	local target="$1" command names
 	[[ "$target" == *[$'\n\t']* ]] && return 0
 	for command in "list-panes -s" "list-windows"; do
-		names="$(tmux $command -t "$target" -F "#{session_id} #{session_name}|" 2>/dev/null)"
-		# Nothing listed, so no name to judge ("." or ":" in a name does this).
+		names="$(tmux $command -t "$target:" -F "#{session_id} #{session_name}|" 2>/dev/null)"
+		# Nothing listed, so no name to judge (":" in a name does this).
 		# A later listing can still find a session: save_session checks twice.
 		[ -n "$names" ] || continue
 		# LC_ALL=C: names may hold invalid UTF-8, which makes BSD sort fail. If it
@@ -375,6 +375,9 @@ snapshot_create() (
 	local session="$1"
 	local primary="$(session_file_path "$session")"
 	local staging="$(persist_dir)/save"
+	# An archive is never 0 bytes, so an empty layout has to be caught here. Only
+	# save_session can tell a partial one: a migrated layout has no live session.
+	\grep -qE "^(pane|grouped_session)${d}" "$staging/layout" 2>/dev/null || return
 	local hash_file="$(snapshot_hash_file "$session")"
 	local new_hash="$(snapshot_content_hash "$staging")"
 
@@ -539,6 +542,9 @@ remove_old_backups() {
 	local session="$(_sanitize_session_for_path "$1")"
 	local delete_after="$(get_tmux_option "$delete_backup_after_option" "$default_delete_backup_after")"
 	local max_snapshots="$(get_tmux_option "$max_snapshots_option" "$default_max_snapshots")"
+	# Without a server the options above read as their defaults, which may delete
+	# snapshots that the user's own settings keep.
+	tmux show-options -g >/dev/null 2>&1 || return
 	shopt -s nullglob
 	# Primary snapshot files only ("<session>_<ts>.<ext>"); the exact timestamp
 	# glob excludes the "_pane_contents.tgz" companions and never matches "a_b".

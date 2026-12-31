@@ -89,12 +89,14 @@ window_format() {
 	echo "$format"
 }
 
+# The ":" after a session name makes tmux read all of it as the session. Without
+# it, "2" can mean window 2 and "a.b" pane b of window a.
 dump_panes_raw() {
-	tmux list-panes -s -t "$1" -F "$(pane_format)"
+	tmux list-panes -s -t "$1:" -F "$(pane_format)"
 }
 
 dump_windows_raw(){
-	tmux list-windows -t "$1" -F "$(window_format)"
+	tmux list-windows -t "$1:" -F "$(window_format)"
 }
 
 toggle_window_zoom() {
@@ -184,13 +186,13 @@ capture_pane_contents() {
 
 get_active_window_index() {
 	local session_name="$1"
-	tmux list-windows -t "$session_name" -F "#{window_flags} #{window_index}" |
+	tmux list-windows -t "$session_name:" -F "#{window_flags} #{window_index}" |
 		awk '$1 ~ /\*/ { print $2; }'
 }
 
 get_alternate_window_index() {
 	local session_name="$1"
-	tmux list-windows -t "$session_name" -F "#{window_flags} #{window_index}" |
+	tmux list-windows -t "$session_name:" -F "#{window_flags} #{window_index}" |
 		awk '$1 ~ /-/ { print $2; }'
 }
 
@@ -270,6 +272,59 @@ dump_pane_contents() {
 		done
 }
 
+# Builds the session's snapshot in the staging area: ./layout (+ ./pane_contents/).
+stage_session() {
+	local session="$1" layout_file="$2"
+	rm -rf "$(persist_dir)/save"
+	mkdir -p "$(persist_dir)/save"
+
+	if is_session_grouped "$session"; then
+		# grouped sessions share the original session's layout, so we only
+		# record the grouping itself - never panes, windows or pane contents.
+		dump_grouped_session_line "$session" > "$layout_file"
+	else
+		{
+			dump_panes   "$session"
+			dump_windows "$session"
+		} > "$layout_file"
+		if [ "$CAPTURE_PANE_CONTENTS" = "on" ]; then
+			mkdir -p "$(pane_contents_dir "save")"
+			dump_pane_contents "$session"
+		fi
+	fi
+}
+
+# Compares the staged layout with the panes tmux lists now, after everything was
+# staged. A server that still answers here also answered every earlier call, so a
+# match means that nothing is missing, pane contents included.
+# Returns 0 when complete, 1 when the session's panes or windows changed in the
+# meantime, 2 when the session can't be listed (it or the server is gone).
+check_staged_session() {
+	local session="$1" layout_file="$2"
+	local panes window_index pane_index name saved_name
+	panes="$(tmux list-panes -s -t "$session:" -F "#{window_index}${d}#{pane_index}${d}#{session_name}" 2>/dev/null)" || return 2
+	[ -n "$panes" ] || return 2
+	# With the session gone, tmux may have picked another one with a similar name.
+	while IFS=$d read -r window_index pane_index name; do
+		[ "$name" = "$session" ] || return 2
+	done <<< "$panes"
+
+	if is_session_grouped "$session"; then
+		awk -F'\t' '$1 == "grouped_session" && $3 != "" && $5 ~ /^:[0-9]+$/ { found = 1 }
+			END { exit !found }' "$layout_file" 2>/dev/null || return 2
+		return 0
+	fi
+
+	# The dump functions read names without -r, which drops backslashes.
+	IFS=$d read saved_name <<< "$session"
+	[ "$(printf '%s\n' "$panes" |
+		awk -F'\t' '{ print "pane", $1, $2 } !seen[$1]++ { print "window", $1 }' | sort)" = \
+	"$(SAVED_NAME="$saved_name" awk -F'\t' '
+		$2 "" != ENVIRON["SAVED_NAME"] "" { next }
+		$1 == "pane" { print "pane", $3, $6 }
+		$1 == "window" { print "window", $3 }' "$layout_file" 2>/dev/null | sort)" ]
+}
+
 # Saves one session as a single snapshot file, "<session>_<timestamp>.tgz",
 # bundling its layout and (when enabled) its pane contents.
 save_session() {
@@ -311,29 +366,24 @@ save_session() {
 
 	session_name_has_newline_or_tab "$session" && return
 
-	# Build the snapshot in the staging area: ./layout (+ ./pane_contents/).
-	# Its files must be private, but the hook below gets the user's own umask.
+	# The staged files must be private, but the hook below gets the user's own umask.
 	local user_umask="$(umask)"
 	umask 077
-	rm -rf "$(persist_dir)/save"
-	mkdir -p "$(persist_dir)/save"
-
-	if is_session_grouped "$session"; then
-		# grouped sessions share the original session's layout, so we only
-		# record the grouping itself - never panes, windows or pane contents.
-		dump_grouped_session_line "$session" > "$layout_file"
-	else
-		{
-			dump_panes   "$session"
-			dump_windows "$session"
-		} > "$layout_file"
-		if [ "$CAPTURE_PANE_CONTENTS" = "on" ]; then
-			mkdir -p "$(pane_contents_dir "save")"
-			dump_pane_contents "$session"
-		fi
-	fi
-
+	# Start over if a pane or window was opened or closed while it was being listed.
+	local attempt staged
+	for attempt in 1 2 3; do
+		stage_session "$session" "$layout_file"
+		check_staged_session "$session" "$layout_file"
+		staged=$?
+		[ "$staged" -eq 1 ] || break
+	done
 	umask "$user_umask"
+
+	# Interrupted (e.g. the server is shutting down): keep the previous snapshot.
+	if [ "$staged" -ne 0 ]; then
+		rm -rf "$(persist_dir)/save"
+		return
+	fi
 
 	# Again, now that everything is listed: a forged line of the expected type
 	# passes the checks in dump_panes and dump_windows.

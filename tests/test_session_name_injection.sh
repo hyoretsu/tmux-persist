@@ -134,6 +134,10 @@ victim="$(new_named victim)"
 panes="$(tmuxp list-panes -t "$victim:" -F '#{pane_id}')"
 id="$(new_named "$victim")"
 save all
+# save.sh skips such a name, because tmux would list the other session for it. An
+# older version saved that session under it, which this link imitates.
+assert_no_file "$TEST_PERSIST_DIR/${victim}_last" "id-like name: the other session is not saved under it"
+ln -s "$(readlink "$TEST_PERSIST_DIR/victim_last")" "$TEST_PERSIST_DIR/${victim}_last"
 tmuxp kill-session -t "$(id_of "$victim")"
 new_named "$victim" >/dev/null
 wait_for_hooks
@@ -172,13 +176,16 @@ if [ -n "$probe" ] && [ "$(name_of "$probe")" = $'a\tb' ]; then
 	# BSD sort fails on invalid UTF-8. On a line of its own, it spares the forged one.
 	check_forged forged-bytes x $'\nj\ta\tb\tc\td\te\tf\tg\th\ti\t\377\376\t\351'
 
-	# list-panes and list-windows can resolve one target to different sessions: a
-	# window called like the target, in the newest session, wins for list-panes only
+	# A window called like the target, in the newest session, must not be taken for it
+	assert_saved_x() { # label
+		tar xzOf "$TEST_PERSIST_DIR/x_last" ./layout 2>/dev/null >"$BIN_DIR/layout"
+		assert_eq "$(cut -f 1,2 "$BIN_DIR/layout")" $'pane\tx\nwindow\tx' "newline and tab: $1"
+	}
 	rm -f "$TEST_PERSIST_DIR"/*
 	id="$(new_named x)"
 	tmuxp new-session -d -s "$(forge unused)" -n x
 	save x
-	assert_no_file "$TEST_PERSIST_DIR/x_last" "newline and tab: checked for list-panes"
+	assert_saved_x "only the session itself is saved, not one with a window of that name"
 	tmuxp kill-session -t "$(newest_id)"
 	tmuxp kill-session -t "$id"
 	new_named "$(forge unused)" >/dev/null
@@ -186,7 +193,7 @@ if [ -n "$probe" ] && [ "$(name_of "$probe")" = $'a\tb' ]; then
 	sleep 1.1   # "newest" is judged in whole seconds
 	tmuxp new-session -d -s other -n x
 	save x
-	assert_no_file "$TEST_PERSIST_DIR/x_last" "newline and tab: checked for list-windows"
+	assert_saved_x "only the session itself is saved, not one whose name starts with it"
 	tmuxp kill-session -t other
 	tmuxp kill-session -t "$id"
 
@@ -200,7 +207,7 @@ if [ -n "$probe" ] && [ "$(name_of "$probe")" = $'a\tb' ]; then
 		: > "$BIN_DIR/armed"
 		cat > "$BIN_DIR/tmux" <<-EOF
 			#!/bin/sh
-			case "\$*" in *" -t x -F $1"*)
+			case "\$*" in *" -t x: -F $1"*)
 				if rm "$BIN_DIR/armed" 2>/dev/null; then
 					# or the save for this one's exit overlaps, and may hide the result
 					"$real_tmux" set-hook -gu session-closed

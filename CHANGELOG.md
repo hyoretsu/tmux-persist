@@ -1,5 +1,50 @@
 # Changelog
 
+### v5.1.3, 2026-06-22
+
+- Sessions with no explicit name can now be skipped on save, opt-in, to avoid
+  littering the persist dir with `8_last`-style snapshots for tmux's own
+  auto-numbered throwaway sessions (`set -g @persist-save-unnamed 'off'`).
+  Saved normally by default: a session's numeric name doesn't always mean
+  tmux auto-assigned it (a deliberately-named ticket number, port, or year
+  looks the same), so nothing is ever silently dropped out of the box.
+  Detection compares the name against the session's own internal id (tmux's
+  actual auto-naming formula), and any skip is announced with a one-time
+  message rather than happening silently.
+- Fixes agent CLI session restore for absolute-path launches. When a PATH
+  wrapper `exec`s the real binary (e.g. `/usr/bin/claude` →
+  `/opt/claude-code/bin/claude`), the save strategy records the absolute path;
+  restore matching and strategy lookup now fall back to the executable's
+  basename, so `claude` (and the other agents) is relaunched and resumed
+  instead of left as a bare shell. Bare launches are unaffected.
+
+### v5.1.2, 2026-06-22
+
+- Extends AI agent CLI session restore to five more agents, all on by default:
+  GitHub Copilot CLI (`copilot --continue`), Cursor (`cursor-agent --continue`),
+  Antigravity (`agy --continue`), Gemini CLI (`gemini --resume`) and `opencode`
+  (`opencode --continue`). Each rewrites a bare launch into the CLI's own
+  resume-most-recent form and preserves an explicit by-id resume. See
+  [restoring AI agent CLI sessions](docs/restoring_agent_sessions.md).
+
+### v5.1.1, 2026-06-22
+
+- Restores AI agent CLI sessions. `claude` and `codex` panes now resume their
+  most recent conversation on restore (`claude --continue`, `codex resume
+  --last`) instead of launching empty; an explicit `--resume`/`-r` (claude) or
+  `resume`/`fork` (codex) you already typed is preserved. Both are in the default
+  process list, so it works with no configuration. See
+  [restoring AI agent CLI sessions](docs/restoring_agent_sessions.md). Adapted
+  from upstream tmux-resurrect [#558](https://github.com/tmux-plugins/tmux-resurrect/pull/558);
+  see [`docs/upstream-pr-review.md`](docs/upstream-pr-review.md) for the
+  comparison against [#571](https://github.com/tmux-plugins/tmux-resurrect/pull/571)
+  and [#572](https://github.com/tmux-plugins/tmux-resurrect/pull/572).
+
+- Saves whose content is byte-identical to a session's latest snapshot no longer
+  write a duplicate file; the existing snapshot's mtime is refreshed instead so
+  age-based pruning keeps it alive. This keeps auto-save-on-detach from piling up
+  identical snapshots. Toggle with `@persist-skip-unchanged` (default `on`).
+
 ### v5.1.0, 2026-06-20
 
 - Restored panes no longer pile up duplicate shell prompts. The trailing prompt is

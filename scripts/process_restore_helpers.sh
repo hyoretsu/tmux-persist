@@ -15,8 +15,20 @@ restore_pane_process() {
 	local dir="$5"
 	local command
 	if _process_should_be_restored "$pane_full_command" "$session_name" "$window_number" "$pane_index"; then
-		tmux switch-client -t "${session_name}:${window_number}"
-		tmux select-pane -t "$pane_index"
+		# Purely cosmetic (so an attached client visually follows along as
+		# processes relaunch pane by pane) - send-keys below already targets
+		# the pane directly by its full "session:window.pane" address, so
+		# the process itself restores correctly either way. Skipped with no
+		# attached client (e.g. a boot-time "restore everything" with
+		# nobody watching): switch-client fails loudly ("no current
+		# client") in that case, and the unqualified select-pane right
+		# after it - relying on switch-client having set the "current"
+		# window - would otherwise mark some pane active in whatever
+		# unrelated window tmux considers "current" server-side.
+		if tmux list-clients 2>/dev/null | \grep -q .; then
+			tmux switch-client -t "${session_name}:${window_number}"
+			tmux select-pane -t "$pane_index"
+		fi
 
 		local inline_strategy="$(_get_inline_strategy "$pane_full_command")" # might not be defined
 		if [ -n "$inline_strategy" ]; then
@@ -98,6 +110,14 @@ _proc_matches_full_command() {
 	else
 		# regex matching the command makes sure process is a "word"
 		if [[ "$pane_full_command" =~ (^${match} ) ]] || [[ "$pane_full_command" =~ (^${match}$) ]]; then
+			return 0
+		fi
+		# Same check against the executable's basename, so an absolute-path
+		# launch (e.g. `/opt/claude-code/bin/claude`, produced when a small PATH
+		# wrapper exec's the real binary) still matches a bare entry like
+		# `claude` on the restore list.
+		local command_basename="$(_command_basename "$pane_full_command")"
+		if [[ "$command_basename" =~ (^${match} ) ]] || [[ "$command_basename" =~ (^${match}$) ]]; then
 			return 0
 		fi
 	fi
@@ -183,16 +203,36 @@ _strategy_exists() {
 _get_command_strategy() {
 	local pane_full_command="$1"
 	local command="$(_just_command "$pane_full_command")"
-	get_tmux_option "${restore_process_strategy_option}${command}" ""
+	local strategy="$(get_tmux_option "${restore_process_strategy_option}${command}" "")"
+	if [ -z "$strategy" ]; then
+		# Fall back to the executable's basename so an absolute-path launch
+		# (exec-wrapper packaging) resolves the strategy registered for the
+		# bare command name (e.g. `claude` -> `claude_session.sh`).
+		local command_basename="$(_command_basename "$pane_full_command")"
+		if [ "$command_basename" != "$command" ]; then
+			strategy="$(get_tmux_option "${restore_process_strategy_option}${command_basename}" "")"
+		fi
+	fi
+	echo "$strategy"
 }
 
 _just_command() {
 	echo "$1" | cut -d' ' -f1
 }
 
+# Basename of the command being run (first token of the full command), so
+# matching and strategy lookup work whether the pane was launched as a bare
+# command (`claude`) or via an absolute path (`/opt/.../claude`).
+_command_basename() {
+	local command="$(_just_command "$1")"
+	echo "${command##*/}"
+}
+
 _get_strategy_file() {
 	local pane_full_command="$1"
 	local strategy="$(_get_command_strategy "$pane_full_command")"
-	local command="$(_just_command "$pane_full_command")"
+	# Strategy files are named by the bare command (`claude_session.sh`), so use
+	# the basename even when the pane was launched by absolute path.
+	local command="$(_command_basename "$pane_full_command")"
 	echo "$CURRENT_DIR/../strategies/${command}_${strategy}.sh"
 }

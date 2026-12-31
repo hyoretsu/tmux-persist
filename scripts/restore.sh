@@ -162,7 +162,10 @@ tmux_socket() {
 # Tmux option stored in a global variable so that we don't have to "ask"
 # tmux server each time.
 cache_tmux_default_command() {
-	local default_shell="$(get_tmux_option "default-shell" "")"
+	# A live session may have its own default-shell, and that is the one tmux runs
+	# the pane's command with.
+	local default_shell="$(tmux show-options -t "=${RESTORE_SESSION}:" -qv default-shell 2>/dev/null)"
+	[ -n "$default_shell" ] || default_shell="$(get_tmux_option "default-shell" "")"
 	local opt="$(login_shell_opt "$default_shell")"
 	export TMUX_DEFAULT_COMMAND="$(get_tmux_option "default-command" "$opt$default_shell")"
 }

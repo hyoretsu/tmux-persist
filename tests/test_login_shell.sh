@@ -24,8 +24,9 @@ pane_answers() { # session command output
 	pane_shows "$1" "$3"
 }
 
-# Saves a session with the given global default-shell and restores its contents.
-restore_with_shell() { # session shell-path
+# Saves a session with the given global default-shell and restores its contents,
+# optionally into a session that has its own default-shell.
+restore_with_shell() { # session shell-path [session-shell-path]
 	tmuxp set -g default-shell "$2"
 	tmuxp new-session -d -s "$1"
 	# Typed once, at the prompt: save drops a repeated command and output as if
@@ -36,6 +37,7 @@ restore_with_shell() { # session shell-path
 	save "$1"
 	tmuxp kill-session -t "$1"
 	tmuxp new-session -d -s "$1"
+	[ -z "$3" ] || tmuxp set -t "$1" default-shell "$3"
 	restore "$1"
 }
 
@@ -84,6 +86,11 @@ for shell in dash ksh tcsh fish; do
 	others=$((others + 1))
 	restore_with_shell "$shell" "$(command -v "$shell")"
 	assert_pane_survives "$shell"
+	# tmux runs the pane's command with the session's own default-shell, if set.
+	if [ "$others" -eq 1 ]; then
+		restore_with_shell own-shell "$(command -v bash)" "$(command -v "$shell")"
+		assert_pane_survives own-shell
+	fi
 done
 [ "$others" -gt 0 ] || echo "  skip - no shell other than bash and zsh is installed"
 

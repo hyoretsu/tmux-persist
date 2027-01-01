@@ -68,8 +68,8 @@
   the programs that may not have been started.
 - A restore reports what went wrong: a damaged snapshot, missing panes, programs that were
   not started and sessions that were skipped. Scripts find it on stderr.
-- Turning auto-restore on in a running server no longer replaces panes of the sessions
-  that are already there.
+- Turning auto-restore on in a running server no longer replaces panes of sessions that
+  are older than a minute.
 - A session whose name continues like a snapshot file of another one, such as
   `work_20260101T000000.x` next to `work`, no longer has its snapshots erased with those
   of the other. Old snapshots of sessions whose name starts with a dot are now erased

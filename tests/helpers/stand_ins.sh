@@ -392,7 +392,18 @@ si_wait() { # gate [pid]
 
 si_go() { : > "$SI_DIR/control/hold.$1/go"; } # gate
 
-si_drop() { /bin/rm -r "$SI_DIR/control/hold.$1"; } # gate
+# Before anything in the folder is deleted.
+_si_check_folder() {
+	case "$SI_DIR" in /*) ;; *) false ;; esac &&
+		[ -f "$SI_DIR/common.sh" ] && [ -d "$SI_DIR/control" ] && [ ! -L "$SI_DIR/control" ] && [ -O "$SI_DIR/control" ] && return
+	echo "stand-ins: not a folder of si_setup: '$SI_DIR'" >&2
+	exit 1
+}
+
+si_drop() { # gate
+	_si_check_folder
+	/bin/rm -r "$SI_DIR/control/hold.$1"
+}
 
 si_next() { # old new run before|after pattern [pid]
 	si_hold "$2" "$3" "$4" "$5"
@@ -446,6 +457,7 @@ si_log() { [ ! -f "$SI_DIR/control/log.$1" ] || /usr/bin/sed 's/^[^ ]* //' "$SI_
 
 si_reset() {
 	local item
+	_si_check_folder
 	for item in "$SI_DIR"/control/*; do
 		case "$item" in */guard) ;; *) [ ! -e "$item" ] || /bin/rm -r "$item" ;; esac
 	done

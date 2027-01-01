@@ -16,7 +16,7 @@ link_and_hash() { [ -L "$DIR/$1_last" ] && printf 'link '; [ -e "$DIR/$1_last.ha
 everything() { ( cd "$DIR" && for f in $(ls -A); do echo "$f $(readlink "$f") $([ -f "$f" ] && cksum < "$f")"; done ); }
 
 unpacks() { # snapshot-name exit-code label
-	rm -r "$WORK/target" 2>/dev/null
+	remove_own "$WORK/target"
 	mkdir "$WORK/target"
 	assert_eq "$(helper snapshot_unpack "$DIR/$1" "$WORK/target")" "|$2" "unpack ($FORMAT): $3"
 }

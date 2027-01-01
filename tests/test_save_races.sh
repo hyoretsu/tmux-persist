@@ -162,7 +162,7 @@ use_format together
 legacy_data() {
 	local folder="$WORK/legacy" session
 	new_case
-	rm -r "$folder" 2>/dev/null
+	remove_own "$folder"
 	mkdir -p "$folder/pane_contents"
 	for session in alpha beta; do
 		make_snapshot "$session" 20200101T000000 old

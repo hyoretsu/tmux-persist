@@ -271,7 +271,7 @@ text_changed()      { new_word new; say alpha:0.0 "$word"; }
 for format in together separate; do
 	use_format "$format"
 	new_case alpha
-	rm -r "$WORK/keep" 2>/dev/null
+	remove_own "$WORK/keep"
 	mkdir "$WORK/keep"
 	run A "$SAVE" quiet alpha
 	name="$(last_of alpha)"

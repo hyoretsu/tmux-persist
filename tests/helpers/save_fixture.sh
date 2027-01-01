@@ -35,17 +35,77 @@ assert_recent() { # label file...
 	_ok "$label"
 }
 
+# --- guards: nothing is deleted or killed that is not proved to be this test's own ---
+
+# Ends the test file at once, and deletes nothing.
+stop_file() { # reason
+	echo "  FAIL - stopped: $1" >&2
+	[ "$BASH_SUBSHELL" = 0 ] || { kill -TERM $$; exit 1; }
+	trap - EXIT
+	case "$TEST_SOCKET" in persist-test-[0-9]*) tmuxp kill-server 2>/dev/null ;; esac
+	exit 1
+}
+# A folder of this user that a test made with mktemp, or "persist" in one.
+is_test_folder() { # folder
+	case "$1" in /*) ;; *) return 1 ;; esac
+	[ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ] || return 1
+	case "${1##*/}" in
+		persist-test.??????|persist-work.??????|pw.??????) ;;
+		persist) case "${1%/*}" in */pw.??????) is_test_folder "${1%/*}" ;; *) return 1 ;; esac ;;
+		*) return 1 ;;
+	esac
+}
+# Sets $made_folder. bash 3.2 stays where it is at "cd" with an empty argument, so the
+# result of mktemp is checked first.
+make_test_folder() { # persist-test|persist-work
+	local made
+	made="$(mktemp -d "${TMPDIR:-/tmp}/$1.XXXXXX")" && is_test_folder "$made" || stop_file "mktemp made no folder: '$made'"
+	made_folder="$(cd "$made" && pwd -P)" && is_test_folder "$made_folder" || stop_file "no folder of this test: '$made_folder'"
+}
+check_folders() {
+	is_test_folder "$WORK" || stop_file "no work folder of this test: '$WORK'"
+	is_test_folder "$DIR" && is_test_folder "$TEST_PERSIST_DIR" || stop_file "no persist dir of this test: '$DIR'"
+	case "$DIR/" in "$TEST_PERSIST_DIR"/*) ;; *) stop_file "'$DIR' is not in '$TEST_PERSIST_DIR'" ;; esac
+}
+# With an empty TMUX the plugin would use the user's own server.
+check_server() {
+	[ -n "$TEST_SOCKET" ] || stop_file "no test server"
+	case "$PLUGIN_TMUX" in /*/"$TEST_SOCKET",[0-9]*) ;; *) stop_file "not the test server: '$PLUGIN_TMUX'" ;; esac
+}
+# Deletes a file or folder inside the two folders of this test, if it exists.
+remove_own() { # path
+	check_folders
+	case "$1" in
+		*/../*|*/..|*/.|*/) stop_file "not a plain path: '$1'" ;;
+		"$WORK"/*|"$DIR"/*) ;;
+		*) stop_file "not in a folder of this test: '$1'" ;;
+	esac
+	if [ -L "$1" ]; then rm -f "$1"; elif [ -e "$1" ]; then rm -r "$1"; fi
+}
+# A number from a file or variable can belong to another program by now. The shell
+# itself knows which of its jobs still run.
+is_own_job() { # pid
+	local pid
+	for pid in $(jobs -rp); do [ "$pid" != "$1" ] || return 0; done
+	return 1
+}
+
 # A stopped test leaves no process, server or folder behind.
-fixture_setup() {
-	trap fixture_teardown EXIT
+trap_stops() { # clean-up function
+	trap "$1" EXIT
 	trap 'exit 129' HUP
 	trap 'exit 130' INT
 	trap 'exit 143' TERM
-	WORK="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/persist-work.XXXXXX")" && pwd -P)"
-	mkdir "$WORK/expected" "$WORK/runs"
+}
+fixture_setup() {
+	trap_stops fixture_teardown
+	make_test_folder persist-work
+	WORK="$made_folder"
+	mkdir "$WORK/expected" "$WORK/runs" || stop_file "cannot make folders in $WORK"
 	si_setup "$WORK/si"
 	setup
 	DIR="$TEST_PERSIST_DIR"
+	check_folders
 	tmuxp set -g default-shell /bin/sh
 	tmuxp set -g @persist-save-on-exit off
 	tmuxp set -g automatic-rename off
@@ -53,6 +113,7 @@ fixture_setup() {
 	ps -p $$ >/dev/null 2>&1 || tmuxp set -g @persist-save-command-strategy pgrep
 	tmuxp run-shell "echo \$TMUX > '$WORK/tmux'"
 	PLUGIN_TMUX="$(cat "$WORK/tmux")"
+	check_server
 
 	cat > "$WORK/call" <<EOF
 #!/usr/bin/env bash
@@ -89,18 +150,27 @@ EOF
 fixture_teardown() {
 	local pid
 	for pid in $(jobs -rp); do end_process "$pid"; done
-	[ -z "$SI_DIR" ] || si_reset
+	[ -z "$SI_DIR" ] || ( si_reset )   # which can end its shell
+	[ -z "$TEST_PERSIST_DIR" ] || is_test_folder "$TEST_PERSIST_DIR" || stop_file "no persist dir of this test: '$TEST_PERSIST_DIR'"
+	[ -z "$WORK" ] || is_test_folder "$WORK" || stop_file "no work folder of this test: '$WORK'"
 	teardown
-	[ ! -d "$WORK" ] || rm -r "$WORK"
+	if [ -n "$WORK" ]; then
+		rm -r "$WORK"
+		WORK="" SI_DIR=""
+	fi
 	trap - EXIT
 }
 
-# Kills a process and everything it started. Stopped first, so that it starts nothing
-# more meanwhile.
+# Kills a job of this shell and everything it started.
 end_process() { # pid
+	is_own_job "$1" && _end_tree "$1"
+}
+# Each process is stopped first. So it starts nothing more, and the numbers of its
+# children stay theirs.
+_end_tree() { # pid
 	local child
 	kill -STOP "$1" 2>/dev/null || return 0
-	for child in $(pgrep -P "$1"); do end_process "$child"; done
+	for child in $(pgrep -P "$1"); do _end_tree "$child"; done
 	kill -KILL "$1" 2>/dev/null
 }
 
@@ -190,7 +260,7 @@ last_layout() { # session
 	esac
 }
 unpack_for_test() { # snapshot file, folder
-	rm -r "$2" 2>/dev/null
+	remove_own "$2"
 	mkdir -p "$2"
 	case "$1" in
 		*.txt) cp "$1" "$2/layout" 2>/dev/null && tar xzf "$(contents_file "$1")" -C "$2" 2>/dev/null ;;
@@ -238,7 +308,7 @@ assert_last_complete() { assert_complete "$DIR/$(last_of "$1")" "$1" "$2"; } # s
 # Sets $made to its name.
 make_snapshot() { # session time-in-name text [seconds ago]
 	local folder="$WORK/made" pane marker command index name
-	rm -r "$folder" 2>/dev/null
+	remove_own "$folder"
 	mkdir -p "$folder/pane_contents"
 	while IFS=$'\t' read -r pane marker command; do
 		printf 'pane\t%s\t%s\t1\t:*\t%s\ttitle\t:/tmp\t1\tsh\t:%s\n' "$1" "${pane%.*}" "${pane#*.}" "$command" >> "$folder/layout"
@@ -265,7 +335,7 @@ damage_snapshot() { # snapshot name
 	cat "$WORK/cut" > "$file"
 }
 age_snapshot() { local IFS=$'\n'; touch_seconds_ago "$2" $(files_of "$1"); } # snapshot name, seconds
-delete_snapshot() { local IFS=$'\n'; rm -f $(files_of "$1"); } # snapshot name
+delete_snapshot() { check_folders; local IFS=$'\n'; rm -f $(files_of "$1"); } # snapshot name
 # As the user's own job does it: by rename, and with another hash.
 point_last() { # session snapshot-name
 	ln -s "$2" "$WORK/new_last"
@@ -276,8 +346,9 @@ point_last() { # session snapshot-name
 use_format() { FORMAT="$1"; tmuxp set -g @persist-snapshot-format "$1"; }
 empty_persist_dir() {
 	local file
+	check_folders
 	for file in "$DIR"/* "$DIR"/.[!.]*; do
-		case "$file" in */.ctrl-*) ;; *) { [ ! -e "$file" ] && [ ! -L "$file" ]; } || rm -r "$file" ;; esac
+		case "$file" in */.ctrl-*) ;; *) remove_own "$file" ;; esac
 	done
 }
 
@@ -287,6 +358,8 @@ empty_persist_dir() {
 # $WORK/runs/<run>.err. Descriptor 9 tells when its last child has ended.
 start_run() { # run command...
 	local run="$1" out="$WORK/runs/$1"; shift
+	check_folders
+	check_server
 	rm -f "$out".*
 	mkfifo "$out.alive"
 	cat "$out.alive" > /dev/null &
@@ -307,26 +380,36 @@ _wait_for_end() { # pid seconds
 		[ $((SECONDS - start)) -le "$2" ] || return 1
 	done
 }
-# Waits for the end of a background process, and kills it after a minute. Returns its
+# Waits for the end of a job of this shell, and kills it after a minute. Returns its
 # exit code.
 finish_process() { # pid label
-	if ! _wait_for_end "$1" 60; then
+	if is_own_job "$1" && ! _wait_for_end "$1" 60 && is_own_job "$1"; then
 		_ko "$2 does not end"
 		end_process "$1"
 	fi
 	wait "$1" 2>/dev/null
 }
+# A second call for the same run does nothing.
 finish_run() { # run
-	finish_process "$(cat "$WORK/runs/$1.pid")" "run $1"
+	local file="$WORK/runs/$1.pid"
+	[ -e "$file" ] || return 0
+	finish_process "$(cat "$file")" "run $1"
 	RUN_STATUS=$?
+	rm -f "$file"
 }
 # Waits until the children of a killed run have ended too.
 finish_children() { # run
 	_wait_for_end "$(cat "$WORK/runs/$1.reader")" 30 || _ko "children of run $1 do not end"
 }
+_kill_job() { # pid
+	! is_own_job "$1" || kill -KILL "$1"
+	wait "$1" 2>/dev/null
+}
 kill_run() { # run
-	kill -KILL "$(cat "$WORK/runs/$1.pid")"
-	wait "$(cat "$WORK/runs/$1.pid")" 2>/dev/null
+	local file="$WORK/runs/$1.pid"
+	[ -e "$file" ] || return 0
+	_kill_job "$(cat "$file")"
+	rm -f "$file"
 }
 # Waits until the last started run is held at a gate.
 held_at() { si_wait "$1" "$started"; } # gate
@@ -348,15 +431,16 @@ run_messages() { # run
 # --- the stand-in restore. It runs without the other stand-ins. ---
 RESTORE_PID=""
 start_restore() { # session
+	check_folders
+	check_server
 	rm -f "$WORK"/restore.out.*
 	TMUX="$PLUGIN_TMUX" "$WORK/restore.sh" "$1" "$WORK/restore.out" >/dev/null 2>&1 &
 	RESTORE_PID=$!
-	echo "$RESTORE_PID" > "$WORK/runs/restore.pid"
 	poll_until 10 test -e "$WORK/restore.out.ready" || _ko "setup: the restore did not start"
 }
 restore_read() { basename "$(cat "$WORK/restore.out.read")"; }
-end_restore() { : > "$WORK/restore.out.go"; finish_process "$RESTORE_PID" "the restore"; rm -f "$WORK/runs/restore.pid"; }
-kill_restore() { kill -KILL "$RESTORE_PID"; wait "$RESTORE_PID" 2>/dev/null; rm -f "$WORK/runs/restore.pid"; }
+end_restore() { : > "$WORK/restore.out.go"; finish_process "$RESTORE_PID" "the restore"; RESTORE_PID=""; }
+kill_restore() { _kill_job "$RESTORE_PID"; RESTORE_PID=""; }
 
 # Snapshot names have a resolution of one second.
 next_second() { local now="$(date +%s)"; while [ "$(date +%s)" = "$now" ]; do sleep 0.05; done; }

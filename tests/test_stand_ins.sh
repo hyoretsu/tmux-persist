@@ -4,6 +4,7 @@
 
 source "$(dirname "$0")/helpers/test_helpers.sh"
 source "$(dirname "$0")/helpers/stand_ins.sh"
+source "$(dirname "$0")/helpers/save_fixture.sh"   # for its guards only
 
 # Little room for new processes, so that a stand-in that calls itself stops at once.
 if [ -d /proc/self/task ]; then
@@ -13,7 +14,21 @@ else
 fi
 ulimit -u $((running + 300)) || { echo "can't limit the number of processes" >&2; exit 1; }
 
-DIR="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/persist-test.XXXXXX")" && pwd -P)"
+SOCKET=""
+clean_up() {
+	local pid
+	for pid in $(jobs -rp); do end_process "$pid"; done
+	[ -z "$SOCKET" ] || tmux -S "$SOCKET" kill-server 2>/dev/null
+	if [ -n "$DIR" ]; then
+		is_test_folder "$DIR" || stop_file "no folder of this test: '$DIR'"
+		rm -r "$DIR"
+		DIR=""
+	fi
+	trap - EXIT
+}
+trap_stops clean_up
+make_test_folder persist-test
+DIR="$made_folder"
 SOCKET="$DIR/socket"
 si_setup "$DIR/si"
 
@@ -137,8 +152,7 @@ si_hold answer A before 'readlink *'
 started=$!
 si_wait answer
 assert_eq "$(cat "$DIR/link.pid")" "$started" "the started process is the command"
-kill -KILL "$started"
-wait "$started" 2>/dev/null
+_kill_job "$started"
 si_go answer
 check && _ok "the held call outlives its killed command" || _ko "the held call outlives its killed command ($checked)"
 
@@ -275,6 +289,5 @@ si_reset
 call A rm "$DIR/persist/a_last"
 check && _ok "a reset ends the audit" || _ko "a reset ends the audit ($checked)"
 
-"$SI_REAL_tmux" -S "$SOCKET" kill-server
-rm -r "$DIR"
+clean_up
 finish

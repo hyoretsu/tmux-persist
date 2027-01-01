@@ -147,7 +147,7 @@ tmuxp kill-session -t fresh
 may_save 1 "session closed"
 si_check "automatic save allowed"
 end_restore
-kill "$other"; wait "$other" 2>/dev/null
+_kill_job "$other"
 
 # --- work folders ---
 new_case

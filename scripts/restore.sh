@@ -95,13 +95,14 @@ LOST=""               # why this restore must leave the session alone from now o
 IDLE=""               # saved programs whose place has only a shell from before
 REFUSED=""            # saved programs that can't be typed safely
 NOT_TYPED=""          # saved programs whose new pane was in use
+TEXT_LOST=""          # "true" if a pane was created without its saved text
 SAVED_NAME=""         # its name in the snapshot
 LAYOUT=""             # file with the prepared layout, see load_snapshot
 
 reset_session() {
 	STATE="" OWN_STATE="" INTERRUPTED="" CREATED_SESSION="" OLD_PANE="" REPLACED=""
 	EXISTING_PANES="" CREATED_PANES="" OWN_WINDOWS="$d" MISSING=0 WAITED_MS=0
-	LOST="" IDLE="" REFUSED="" NOT_TYPED=""
+	LOST="" IDLE="" REFUSED="" NOT_TYPED="" TEXT_LOST=""
 }
 
 show_output() {
@@ -128,8 +129,12 @@ run_hook() {
 # session name. (tmux-resurrect#415)
 # tmux-resurrect before 2021-08 saved the window name with each pane, and no pane title.
 # tmux 1.9 wrote a space for a window without flags.
+# Returns 2 if the snapshot is good, but there was no space to unpack it.
 load_snapshot() { # snapshot file
-	staging_create restore && snapshot_extract "$1" || return
+	if ! { staging_create restore && snapshot_extract "$1"; }; then
+		snapshot_readable "$1" && return 2
+		return 1
+	fi
 	LAYOUT="$PERSIST_STAGING/prepared"
 	SAVED_NAME="$(LC_ALL=C awk -F'\t' '/^(pane|grouped_session)\t/ && $2 != "" { print $2; exit }' "$PERSIST_STAGING/layout")"
 	( umask 077; name="$SAVED_NAME" LC_ALL=C awk -F'\t' -v OFS='\037' '
@@ -210,6 +215,20 @@ claim_session() {
 		report_owned
 	fi
 	return 1
+}
+
+report_not_loaded() { # session with the snapshot, status of load_snapshot
+	if [ "$2" -eq 2 ]; then
+		# Automatic saves must not replace the snapshot.
+		case "$STATE" in
+			done*) ;;
+			*) [ -z "$TARGET" ] || session_state_set "$TARGET" "$STATE" "unfinished" ;;
+		esac
+		report "'$1' was not restored: its latest snapshot could not be unpacked. Is the disk full?"
+	else
+		release_untouched
+		report "'$1' was not restored: its latest snapshot is damaged. Older snapshots of it may exist"
+	fi
 }
 
 # Nothing was restored, so nothing is pending.
@@ -417,7 +436,7 @@ created_session_name() { # id
 
 # Creates one saved pane, in the session if it is live, or else with it.
 create_pane() { # window pane title dir
-	local window="$1" place="$1.$2" title="$3" dir="$4" shown="" last status
+	local window="$1" place="$1.$2" title="$3" dir="$4" shown="" last text_lost="" status
 	local -a arguments
 	# Old versions saved a space as "\ ".
 	[ -d "$dir" ] || dir="${dir//\\ / }"
@@ -425,9 +444,14 @@ create_pane() { # window pane title dir
 	arguments=(-c "$(escape_argument "$dir")")
 	if pane_contents_file_exists "$SAVED_NAME:$place"; then
 		# A copy, because this pane can be lost and created again.
-		shown="$(mkdir -p -m 0700 "$PERSIST_STAGING/shown" && mktemp "$PERSIST_STAGING/shown/pane-XXXXXX")" &&
-			cat "$(pane_contents_file restore "$SAVED_NAME:$place")" > "$shown" &&
+		if shown="$(mkdir -p -m 0700 "$PERSIST_STAGING/shown" && mktemp "$PERSIST_STAGING/shown/pane-XXXXXX")" &&
+			cat "$(pane_contents_file restore "$SAVED_NAME:$place")" > "$shown"; then
 			arguments+=("$(pane_creation_command "$shown")")
+		else
+			[ -z "$shown" ] || rm -f "$shown"
+			shown=""
+			text_lost="true"
+		fi
 	fi
 	NEW_PANE=""
 	if [ -z "$TARGET" ]; then
@@ -457,6 +481,7 @@ create_pane() { # window pane title dir
 	fi
 	if [ "$status" -eq 0 ]; then
 		CREATED_PANES="$d$place $NEW_PANE$CREATED_PANES"
+		[ -z "$text_lost" ] || TEXT_LOST="true"
 		# A later restore must not replace it.
 		on_server set-option -p -t "$NEW_PANE" @persist-pane restored 2>/dev/null
 		set_text "$title" "$NEW_PANE" "#{pane_title}" on_server select-pane -t "$NEW_PANE" -T 2>/dev/null
@@ -641,7 +666,7 @@ restore_focus() {
 # it wins the session's state, and then it changes the session.
 # Returns 1 if it is the member of a group although $2 asks for an original.
 restore_session() { # [session with the snapshot] [original]
-	local snapshot_of="${1:-$RESTORE_SESSION}" only_original="$2" file had_link="false"
+	local snapshot_of="${1:-$RESTORE_SESSION}" only_original="$2" file status had_link="false"
 	TARGET="${RESTORE_SESSION_ID:+$RESTORE_SESSION_ID:}"
 	reset_session
 
@@ -667,10 +692,11 @@ restore_session() { # [session with the snapshot] [original]
 		handled
 		return 0
 	fi
-	if [ -z "$file" ] || ! load_snapshot "$file"; then
+	[ -n "$file" ] && load_snapshot "$file"
+	status=$?
+	if [ "$status" -ne 0 ]; then
 		remove_work_folder
-		release_untouched
-		report "'$snapshot_of' was not restored: its latest snapshot is damaged. Older snapshots of it may exist"
+		report_not_loaded "$snapshot_of" "$status"
 		handled
 		return 0
 	fi
@@ -764,7 +790,7 @@ create_with_session() { # command...
 # Restores a session that shares the windows of another one, its original. That one comes
 # first, whatever its age.
 restore_member() { # snapshot file
-	local member="$SAVED_NAME" original id _
+	local member="$SAVED_NAME" original id status _
 	IFS="$f" read -r _ _ _ original <<< "$(layout_lines group | head -1)"
 	remove_work_folder
 	if ! id="$(session_id_by_name "$original")"; then
@@ -780,7 +806,11 @@ restore_member() { # snapshot file
 	fi
 	TARGET=""
 	reset_session
-	if load_snapshot "$1" && create_with_session create_session -t "$id:"; then
+	load_snapshot "$1"
+	status=$?
+	if [ "$status" -ne 0 ]; then
+		report_not_loaded "$member" "$status"
+	elif create_with_session create_session -t "$id:"; then
 		run_hook "pre-restore-all"
 		finish_session
 	fi
@@ -798,7 +828,7 @@ finish_session() {
 	fi
 	if [ -z "$LOST" ]; then
 		count_missing_panes
-		if { [ "$MISSING" -gt 0 ] && [ -n "$CREATED_SESSION$INTERRUPTED" ]; } ||
+		if [ -n "$TEXT_LOST" ] || { [ "$MISSING" -gt 0 ] && [ -n "$CREATED_SESSION$INTERRUPTED" ]; } ||
 			{ [ -n "$IDLE" ] && [ -n "$INTERRUPTED" ]; }; then
 			state="unfinished"
 		elif [ -n "$CREATED_SESSION$CREATED_PANES" ]; then
@@ -818,6 +848,8 @@ finish_session() {
 			KEPT="true"
 			report "'$name' keeps its shell in the place of: $IDLE"
 		fi
+		[ -z "$TEXT_LOST" ] ||
+			report "'$name' is unfinished: a saved text could not be prepared. Is the disk full?"
 		[ -z "$NOT_TYPED" ] ||
 			report "'$name': not started, because something else runs in the pane: $NOT_TYPED"
 		[ -z "$REFUSED" ] || report "'$name': not started, because it can't be typed safely: $REFUSED"

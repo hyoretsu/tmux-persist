@@ -215,6 +215,20 @@ for utf8 in C.UTF-8 en_US.UTF-8; do
 done
 assert_eq "$(LC_ALL=$utf8 locale charmap)" "UTF-8" "a UTF-8 locale is installed"
 assert_eq "$(strategy_locale "unset LC_ALL LC_CTYPE; export LANG=$utf8")" "not set" "ps in a UTF-8 locale: gets no other one"
+
+# --- the plugin in a folder with "=" in its name, which env takes for a variable ---
+mkdir "$RUN_DIR/a=b"
+cp -R "$PLUGIN_DIR/scripts" "$PLUGIN_DIR/save_command_strategies" "$RUN_DIR/a=b/"
+printf '%s\n' C C.UTF-8 en_US.UTF-8 POSIX > "$RUN_DIR/locales"
+installed="$PLUGIN_DIR"
+PLUGIN_DIR="$RUN_DIR/a=b"
+lc_all="$(strategy_locale 'export LC_ALL=C')"
+PLUGIN_DIR="$installed"
+unpack_last prog
+assert_eq "$(fields pane 2,3,6)" "prog	0	0" "plugin in a=b: the session is saved"
+assert_eq "$(fields pane 11)" ":$program" "plugin in a=b: with its program"
+assert_ne "$lc_all" "" "plugin in a=b: ps ran, with a locale of its own"
+
 assert_not_contains "$(cat "$RUN_DIR/ps.log")" "recursion" "stand-ins for ps and locale: were not nested"
 
 if [ -n "$CI" ] || ps -o pid= -p $$ > /dev/null 2>&1; then

@@ -106,7 +106,7 @@ restore_existing_sessions_once() {
 	while read -r id created; do
 		[ -z "$id" ] || session_state_set "$id:" "" "done"
 	done <<< "$sessions"
-	tmux set-option -g "$marks_option" 1
+	on_server set-option -g "$marks_option" 1
 }
 
 # If the user still has any old @resurrect-* options set, they keep working

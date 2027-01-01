@@ -14,24 +14,48 @@ pane_at() { # window.pane list
 }
 
 # Types a saved command into the pane that this restore created for it, if the command is
-# on the list. Returns 2 if it can't be typed safely.
+# on the list. Returns
+#   1  not now: the pane is in use, or its shell is not ready yet
+#   2  the command can't be typed safely
+#   3  the pane is gone
 restore_pane_process() { # command session window pane dir
-	local command
-	_process_should_be_restored "$1" || return 0
-	command="$(_command_to_type "$1" "$5")" || return 2
-	# "-l" and "--": the text is never read as a key name or an option. In one call, so
-	# that a command is never left without its Enter.
-	[[ "$command" == *\; ]] && command="${command%;}\;"
-	local pane_id="$(pane_at "$3.$4" "$CREATED_PANES")"
-	tmux send-keys -t "$pane_id" -l -- "$command" \; send-keys -t "$pane_id" "C-m"
+	local text
+	process_should_be_restored "$1" || return 0
+	text="$(command_to_type "$1" "$5")" || return 2
+	_type_command "$(pane_at "$3.$4" "$CREATED_PANES")" "$text"
 }
 
-# private functions below
+# Prints a pane's terminal and the process that it was started with.
+pane_terminal() { # pane
+	tmux display-message -p -t "$1" "#{pane_tty} #{pane_pid}" 2>/dev/null
+}
+
+# 0: nothing but the pane's own process runs on its terminal, 1: something does,
+# 2: that can't be checked.
+runs_nothing_else() { # terminal pid
+	local pids
+	[ -n "$1" ] && [ -n "$2" ] && pids="$(ps -o pid= -t "${1#/dev/}" 2>/dev/null)" || return 2
+	pids=" $(echo $pids) "
+	[[ "$pids" == *" $2 "* ]] || return 2
+	[ "$pids" = " $2 " ]
+}
+
+is_shell() { # name default-shell
+	case "$1" in
+		sh|bash|zsh|fish|dash|ksh|tcsh|csh) ;;
+		*) [ -n "$1" ] && [ "$1" = "${2##*/}" ] ;;
+	esac
+}
+
+# True if the command is on the list of programs to restore.
+process_should_be_restored() { # command
+	_restore_all_processes || _process_on_the_restore_list "$1"
+}
 
 # The pane's shell parses what is typed, so every part that comes from the snapshot is
 # quoted. Only inline strategies, which the user wrote, are typed as they are. Fails if the
 # command can't be typed safely.
-_command_to_type() { # command dir
+command_to_type() { # command dir
 	local pane_full_command="$1" dir="$2" inline_strategy strategy_file strategy_command
 	inline_strategy="$(_get_inline_strategy "$pane_full_command")" || return # might not be defined
 	if [ -n "$inline_strategy" ]; then
@@ -50,6 +74,51 @@ _command_to_type() { # command dir
 		# just invoke the saved command
 		_quote_saved_words "$pane_full_command" "$pane_full_command"
 	fi
+}
+
+# private functions below
+
+# True if the pane shows its shell, ready for a command. A program that the shell runs in
+# the background does not matter, because some prompts keep one.
+# Sets PANE_SHELL to what runs. Returns 3 if the pane is gone.
+PANE_SHELL=""
+_shell_is_ready() { # pane
+	local id terminal pid mode default_shell foreground
+	{
+		read -r id terminal pid mode
+		IFS= read -r PANE_SHELL
+		IFS= read -r default_shell
+	} <<< "$(on_server display-message -p -t "$1" "#{pane_id} #{pane_tty} #{pane_pid} #{pane_in_mode}
+#{pane_current_command}
+#{default-shell}" 2>/dev/null)"
+	[ "$id" = "$1" ] || return 3
+	[ "$mode" = 0 ] || return 1
+	# The default-command can name a shell that is not on the list.
+	is_shell "$PANE_SHELL" "$default_shell" ||
+		{ [ -n "$PANE_SHELL" ] && [[ " ${TMUX_DEFAULT_COMMAND//\// } " == *" $PANE_SHELL "* ]]; } || return 1
+	runs_nothing_else "$terminal" "$pid"
+	[ $? -eq 1 ] || return 0
+	foreground="$(ps -o tpgid= -p "$pid" 2>/dev/null | tr -d ' ')"
+	if [ -n "$foreground" ]; then
+		[ "$foreground" = "$pid" ]
+	else
+		# It can't be told. A new session of the hook is treated as in may_replace_old_pane.
+		[ "$RESTORE_ORIGIN" = "hook" ]
+	fi
+}
+
+# Types a command into a pane that this restore created. The user can have started to use
+# the pane, so its shell is checked right before. tmux checks again what it can, in the
+# same call.
+# Returns 1 if the pane is in use or not ready yet, 3 if it is gone.
+_type_command() { # pane text
+	local unused
+	_shell_is_ready "$1" || return
+	unused="#{&&:#{==:#{pane_id} #{pane_in_mode},$1 0},#{==:#{pane_current_command},$PANE_SHELL}}"
+	# "-l" and "--": the text is never read as a key name or an option. In one call, so
+	# that a command is never left without its Enter.
+	[ "$(on_server if-shell -F -t "$1" "$unused" \
+		"$(tmux_command send-keys -t "$1" -l -- "$2" "$THEN" send-keys -t "$1" C-m "$THEN" display-message -p typed)" 2>/dev/null)" = "typed" ]
 }
 
 # Prints $1, text taken from the saved command $2, so that any shell (bash, zsh,
@@ -124,10 +193,6 @@ _quote_saved_words() {
 		}
 		END { if (failed) exit 1; print line }
 	'
-}
-
-_process_should_be_restored() {
-	_restore_all_processes || _process_on_the_restore_list "$1"
 }
 
 _restore_all_processes() {

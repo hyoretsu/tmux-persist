@@ -84,6 +84,7 @@ OWN_STATE=""          # what it is during it
 INTERRUPTED=""        # "true" if an earlier restore of it stopped halfway
 CREATED_SESSION=""    # "true" if this restore created it
 OLD_PANE=""           # its only pane, which a restored one may replace
+OLD_PANE_SHELL=""     # what ran in it when it was checked
 REPLACED=""           # "true" once that is done
 EXISTING_PANES=""     # the panes that were there before, see pane_at
 CREATED_PANES=""      # the panes that this restore created, newest first
@@ -93,13 +94,14 @@ WAITED_MS=0           # see wait_to_retry
 LOST=""               # why this restore must leave the session alone from now on
 IDLE=""               # saved programs whose place has only a shell from before
 REFUSED=""            # saved programs that can't be typed safely
+NOT_TYPED=""          # saved programs whose new pane was in use
 SAVED_NAME=""         # its name in the snapshot
 LAYOUT=""             # file with the prepared layout, see load_snapshot
 
 reset_session() {
 	STATE="" OWN_STATE="" INTERRUPTED="" CREATED_SESSION="" OLD_PANE="" REPLACED=""
 	EXISTING_PANES="" CREATED_PANES="" OWN_WINDOWS="$d" MISSING=0 WAITED_MS=0
-	LOST="" IDLE="" REFUSED=""
+	LOST="" IDLE="" REFUSED="" NOT_TYPED=""
 }
 
 show_output() {
@@ -238,28 +240,6 @@ only_pane() {
 	[[ "$panes" == *$'\n'* ]] || echo "$panes"
 }
 
-# Prints a pane's terminal and the process that it was started with.
-pane_terminal() { # pane
-	tmux display-message -p -t "$1" "#{pane_tty} #{pane_pid}" 2>/dev/null
-}
-
-# 0: nothing but the pane's own process runs on its terminal, 1: something does,
-# 2: that can't be checked.
-runs_nothing_else() { # terminal pid
-	local pids
-	[ -n "$1" ] && [ -n "$2" ] && pids="$(ps -o pid= -t "${1#/dev/}" 2>/dev/null)" || return 2
-	pids=" $(echo $pids) "
-	[[ "$pids" == *" $2 "* ]] || return 2
-	[ "$pids" = " $2 " ]
-}
-
-is_shell() { # name default-shell
-	case "$1" in
-		sh|bash|zsh|fish|dash|ksh|tcsh|csh) ;;
-		*) [ -n "$1" ] && [ "$1" = "${2##*/}" ] ;;
-	esac
-}
-
 # True if the pane was started without a command of its own. tmux prints the command in
 # quotes.
 started_as_plain_shell() { # start-command default-command
@@ -299,6 +279,7 @@ may_replace_old_pane() {
 #{pane_start_command}
 #{default-command}" 2>/dev/null)"
 		[ "$id" = "$OLD_PANE" ] || return
+		OLD_PANE_SHELL="$shell"
 		# Not with #{window_linked}: tmux 3.2a also prints 1 while the session's hook runs.
 		[ "$(tmux list-windows -a -F "#{window_id}" 2>/dev/null | \grep -cx "$window")" = 1 ] || return
 		started_as_plain_shell "$start_command" "$default_command" || return
@@ -324,10 +305,12 @@ may_replace_old_pane() {
 
 # Called once the first restored pane exists.
 replace_old_pane() {
-	local window pane="$OLD_PANE"
+	local window pane="$OLD_PANE" unchanged
 	owns_session || return
 	window="$(tmux display-message -p -t "$pane" "#{window_index}" 2>/dev/null)"
-	if may_replace_old_pane && tmux kill-pane -t "$pane" 2>/dev/null; then
+	if may_replace_old_pane &&
+		unchanged="#{&&:#{==:#{pane_id},$pane},#{==:#{pane_current_command},$OLD_PANE_SHELL}}" &&
+		[ "$(on_server if-shell -F -t "$pane" "$unchanged" "kill-pane -t $pane ; display-message -p killed" 2>/dev/null)" = "killed" ]; then
 		REPLACED="true"
 		OWN_WINDOWS+="$window$d"
 	fi
@@ -363,14 +346,7 @@ pane_creation_command() { # file with the text
 	# The path is the user's. Quotes and backslashes are moved out of the single quotes
 	# so that any shell, fish included, reads them literally.
 	local file="$(printf '%s\n' "$1" | sed "s/['\\\\]/'\\\\&'/g")"
-	escape_semicolon "cat '$file'; rm -f '$file'; exec $shell_command"
-}
-
-# tmux takes a ";" at the end of any argument as the end of the command.
-escape_semicolon() {
-	local text="$1"
-	[[ "$text" == *\; ]] && text="${text%;}\\;"
-	printf '%s\n' "$text"
+	echo "cat '$file'; rm -f '$file'; exec $shell_command"
 }
 
 # Escapes $1 for a tmux argument that is expanded as a format, so that it arrives
@@ -383,7 +359,7 @@ escape_argument() {
 		escaped="$escaped${BASH_REMATCH[1]}$hashes"
 		[[ "$text" == "["* ]] || escaped="$escaped$hashes"
 	done
-	escape_semicolon "$escaped$text"
+	printf '%s\n' "$escaped$text"
 }
 
 # Sets a window name or pane title with the given command. Some tmux
@@ -406,40 +382,42 @@ set_text() { # text target format command...
 NEW_PANE=""
 NEW_WINDOW=""
 create_session() { # new-session argument...
-	local name="$RESTORE_SESSION" temporary="persist-restore-$$" option="@persist-name-$$" made server id now
+	local name="$RESTORE_SESSION" temporary="persist-restore-$$" option="@persist-name-$$" made id now
 	new_own_state
-	made="$(tmux new-session -d -P -F "#{pid} #{session_id} #{window_index} #{pane_id}" -s "$temporary" "$@" \; \
-		set-option -t "$temporary:" @persist-session "$OWN_STATE" \; \
-		set-option -t "$temporary:" -- "$option" "$(escape_semicolon "$name")" \; \
-		rename-session -t "$temporary:" "#{$option}" 2>/dev/null)"
+	made="$(on_server new-session -d -P -F "#{session_id} #{window_index} #{pane_id}" -s "$temporary" "$@" \
+		"$THEN" set-option -t "$temporary:" @persist-session "$OWN_STATE" \
+		"$THEN" set-option -t "$temporary:" -- "$option" "$name" \
+		"$THEN" rename-session -t "$temporary:" "#{$option}" 2>/dev/null)"
 	[ -n "$made" ] || return 1
-	read -r server id NEW_WINDOW NEW_PANE <<< "$made"
-	if [ "$server" != "$SERVER_PID" ]; then
-		# The server has ended, and this started another one.
-		tmux kill-session -t "$id:"
-		return 4
-	fi
-	now="$(session_name_by_id "$id")" || return 4
+	read -r id NEW_WINDOW NEW_PANE <<< "$made"
+	now="$(created_session_name "$id")"
 	if [ "$now" != "$name" ] && [[ "$name" == *\\* ]]; then
 		# Some versions put a backslash before some characters. The saved name already has
 		# those, so remove one level.
-		tmux set-option -t "$id:" -- "$option" "$(escape_semicolon "$(printf '%s\n' "$name" | LC_ALL=C sed 's/\\\(.\)/\1/g')")" \; \
-			rename-session -t "$id:" "#{$option}" 2>/dev/null
-		now="$(session_name_by_id "$id")" || return 4
+		on_server set-option -t "$id:" -- "$option" "$(printf '%s\n' "$name" | LC_ALL=C sed 's/\\\(.\)/\1/g')" \
+			"$THEN" rename-session -t "$id:" "#{$option}" 2>/dev/null
+		now="$(created_session_name "$id")"
 	fi
+	[ -n "$now" ] || return 4
 	if [ "$now" != "$name" ]; then
-		tmux kill-session -t "$id:"
+		on_server if-shell -F -t "$id:" "#{==:#{@persist-session},$OWN_STATE}" "kill-session -t '$id:'" 2>/dev/null
 		session_id_by_name "$name" >/dev/null && return 2
 		return 3
 	fi
-	tmux set-option -u -t "$id:" "$option"
+	on_server set-option -u -t "$id:" "$option" 2>/dev/null
 	TARGET="$id:"
 	CREATED_SESSION="true"
 }
 
+# Prints nothing if the session is gone.
+created_session_name() { # id
+	local names="$(on_server list-windows -t "$1:" -F "#{session_name}" 2>/dev/null)"
+	printf '%s\n' "${names%%$'\n'*}"
+}
+
 # Creates one saved pane, in the session if it is live, or else with it.
 create_pane() { # window pane title dir
-	local window="$1" place="$1.$2" title="$3" dir="$4" shown="" last zoomed status
+	local window="$1" place="$1.$2" title="$3" dir="$4" shown="" last status
 	local -a arguments
 	# Old versions saved a space as "\ ".
 	[ -d "$dir" ] || dir="${dir//\\ / }"
@@ -456,39 +434,43 @@ create_pane() { # window pane title dir
 		create_session "${arguments[@]}"
 		status=$?
 		if [ "$status" -eq 0 ]; then
-			[ "$NEW_WINDOW" = "$window" ] || tmux move-window -s "$TARGET$NEW_WINDOW" -t "$TARGET$window"
+			[ "$NEW_WINDOW" = "$window" ] || on_server move-window -s "$TARGET$NEW_WINDOW" -t "$TARGET$window"
 			OWN_WINDOWS+="$window$d"
 		fi
 	else
 		# In the order of the file, so a pane goes behind the last one of its window.
-		read -r last zoomed <<< "$(tmux list-panes -s -t "$TARGET" -F "#{window_index} #{pane_id} #{window_zoomed_flag}" 2>/dev/null |
-			awk -v window="$window" '$1 == window { last = $2 " " $3 } END { print last }')"
+		last="$(tmux list-panes -s -t "$TARGET" -F "#{window_index} #{pane_id}" 2>/dev/null |
+			awk -v window="$window" '$1 == window { last = $2 } END { print last }')"
 		if [ -n "$last" ]; then
-			[ "$zoomed" != 1 ] || arguments=(-Z "${arguments[@]}")
 			split_pane "$last" "${arguments[@]}" || {
 				# Make room, but never in a window that was there before.
 				[[ "$OWN_WINDOWS" == *"$d$window$d"* ]] &&
-					tmux select-layout -t "$TARGET$window" tiled >/dev/null 2>&1 &&
+					on_server select-layout -t "$TARGET$window" tiled >/dev/null 2>&1 &&
 					split_pane "$last" "${arguments[@]}"
 			}
 		else
-			NEW_PANE="$(tmux new-window -d -P -F "#{pane_id}" -t "$TARGET$window" "${arguments[@]}" 2>/dev/null)" &&
-				OWN_WINDOWS+="$window$d"
+			NEW_PANE="$(on_server new-window -d -P -F "#{pane_id}" -t "$TARGET$window" "${arguments[@]}" 2>/dev/null)"
+			[ -z "$NEW_PANE" ] || OWN_WINDOWS+="$window$d"
 		fi
 		[ -n "$NEW_PANE" ]
 		status=$?
 	fi
 	if [ "$status" -eq 0 ]; then
 		CREATED_PANES="$d$place $NEW_PANE$CREATED_PANES"
-		set_text "$title" "$NEW_PANE" "#{pane_title}" tmux select-pane -t "$NEW_PANE" -T 2>/dev/null
+		set_text "$title" "$NEW_PANE" "#{pane_title}" on_server select-pane -t "$NEW_PANE" -T 2>/dev/null
 	elif [ -n "$shown" ]; then
 		rm -f "$shown"
 	fi
 	return "$status"
 }
 
+# A zoomed window stays zoomed. tmux looks at that itself, as the user can change it.
 split_pane() { # pane split-window argument...
-	NEW_PANE="$(tmux split-window -d -P -F "#{pane_id}" -t "$1" "${@:2}" 2>/dev/null)"
+	local pane="$1"; shift
+	local -a split=(split-window -d -P -F "#{pane_id}" -t "$pane")
+	NEW_PANE="$(on_server if-shell -F -t "$pane" "#{window_zoomed_flag}" \
+		"$(tmux_command "${split[@]}" -Z "$@")" "$(tmux_command "${split[@]}" "$@")" 2>/dev/null)"
+	[ -n "$NEW_PANE" ]
 }
 
 # Prints the prepared lines of the saved panes that are not there.
@@ -558,13 +540,13 @@ restore_window_properties() {
 	while IFS="$f" read -r _ window _ _ layout automatic name; do
 		[[ "$OWN_WINDOWS" == *"$d$window$d"* ]] || continue
 		target="$TARGET$window"
-		tmux select-layout -t "$target" -- "$layout"
+		on_server select-layout -t "$target" -- "$layout"
 		# `rename-window` is an extra command in some scenarios, but we opted for
 		# always doing it to keep the code simple.
-		[ -z "$name" ] || set_text "$name" "$target" "#{window_name}" tmux rename-window -t "$target" --
+		[ -z "$name" ] || set_text "$name" "$target" "#{window_name}" on_server rename-window -t "$target" --
 		case "$automatic" in
-			on|off) tmux set-option -w -t "$target" automatic-rename "$automatic" ;;
-			*) tmux set-option -w -u -t "$target" automatic-rename ;;
+			on|off) on_server set-option -w -t "$target" automatic-rename "$automatic" ;;
+			*) on_server set-option -w -u -t "$target" automatic-rename ;;
 		esac
 	done < <(layout_lines window) >/dev/null 2>&1
 }
@@ -586,24 +568,43 @@ shows_idle_shell() { # pane
 	done
 }
 
-# Types the saved programs into the panes that this restore created. Sets IDLE to those of
-# other panes that only show a shell, and REFUSED to those that can't be typed safely.
+# Types the saved programs into the panes that this restore created. Sets NOT_TYPED to
+# those whose pane is in use, REFUSED to those that can't be typed safely, and IDLE to those
+# of other panes that only show a shell.
 restore_programs() {
-	local _ window index dir command pane
+	local _ window index dir command pane i deadline=$((SECONDS + 10))
+	local -a commands=() windows=() indexes=() dirs=()
 	restore_pane_processes_enabled || return
 	while IFS="$f" read -r _ window index _ _ _ dir command; do
-		[ -n "$command" ] || continue
-		if pane_at "$window.$index" "$CREATED_PANES" >/dev/null; then
+		[ -n "$command" ] && pane_at "$window.$index" "$CREATED_PANES" >/dev/null || continue
+		commands+=("$command") windows+=("$window") indexes+=("$index") dirs+=("$dir")
+	done < <(layout_lines pane)
+	# A shell can start slowly. The others don't wait for it.
+	while [ "${#commands[@]}" -gt 0 ]; do
+		for i in "${!commands[@]}"; do
 			owns_session || return
-			restore_pane_process "$command" "$RESTORE_SESSION" "$window" "$index" "$dir" 2>/dev/null
-			[ $? -ne 2 ] || REFUSED+="${REFUSED:+, }$command"
-		elif pane="$(pane_at "$window.$index" "$EXISTING_PANES")" &&
-			_process_should_be_restored "$command" && shows_idle_shell "$pane"; then
-			if _command_to_type "$command" "$dir" >/dev/null; then
-				IDLE+="${IDLE:+, }$command"
-			else
-				REFUSED+="${REFUSED:+, }$command"
-			fi
+			restore_pane_process "${commands[$i]}" "$RESTORE_SESSION" "${windows[$i]}" "${indexes[$i]}" "${dirs[$i]}" 2>/dev/null
+			case $? in
+				1) continue ;;
+				2) REFUSED+="${REFUSED:+, }${commands[$i]}" ;;
+			esac
+			unset "commands[$i]"
+		done
+		[ "${#commands[@]}" -gt 0 ] && [ "$SECONDS" -lt "$deadline" ] || break
+		sleep 0.1
+	done
+	for command in "${commands[@]}"; do
+		NOT_TYPED+="${NOT_TYPED:+, }$command"
+	done
+
+	while IFS="$f" read -r _ window index _ _ _ dir command; do
+		[ -n "$command" ] && ! pane_at "$window.$index" "$CREATED_PANES" >/dev/null &&
+			pane="$(pane_at "$window.$index" "$EXISTING_PANES")" &&
+			process_should_be_restored "$command" && shows_idle_shell "$pane" || continue
+		if command_to_type "$command" "$dir" >/dev/null 2>&1; then
+			IDLE+="${IDLE:+, }$command"
+		else
+			REFUSED+="${REFUSED:+, }$command"
 		fi
 	done < <(layout_lines pane)
 }
@@ -616,8 +617,10 @@ restore_focus() {
 		[ "$active" = 1 ] && [[ "$OWN_WINDOWS" == *"$d$window$d"* ]] || continue
 		pane="$(pane_at "$window.$index" "$CREATED_PANES")" || continue
 		owns_session || return
-		tmux select-pane -t "$pane" 2>/dev/null
-		[ "$zoomed" != 1 ] || tmux resize-pane -Z -t "$pane" 2>/dev/null
+		on_server select-pane -t "$pane" 2>/dev/null
+		# The user can have zoomed it already.
+		[ "$zoomed" != 1 ] ||
+			on_server if-shell -F -t "$pane" "#{?window_zoomed_flag,,1}" "resize-pane -Z -t $pane" 2>/dev/null
 	done < <(layout_lines pane)
 	[ -n "$CREATED_SESSION$REPLACED" ] || return
 	window_lines="$(layout_lines window)"
@@ -625,7 +628,7 @@ restore_focus() {
 	active="$(awk -F "$f" '$3 == 1 { print $2; exit }' <<< "$window_lines")"
 	IFS="$f" read -r _ last active _ <<< "$(layout_lines group || echo "$f$last$f$active$f")"
 	for window in $last $active; do
-		tmux select-window -t "$TARGET$window" 2>/dev/null
+		on_server select-window -t "$TARGET$window" 2>/dev/null
 	done
 }
 
@@ -674,7 +677,7 @@ restore_session() { # [session with the snapshot] [original]
 			remove_work_folder
 			return 1
 		elif [ -z "$TARGET" ]; then
-			restore_member "$snapshot_of"
+			restore_member "$file"
 			return 0
 		fi
 	fi
@@ -738,16 +741,17 @@ first_saved_pane() {
 create_with_session() { # command...
 	local status
 	while :; do
-		if [ -z "$SERVER_PID" ] || [ "$(tmux display-message -p "#{pid}" 2>/dev/null)" != "$SERVER_PID" ]; then
-			report "'$RESTORE_SESSION' skipped: the tmux server has ended"
-			return 1
-		fi
 		"$@"
 		status=$?
 		[ "$status" -eq 1 ] && wait_to_retry || break
 	done
 	case "$status" in
-		1) report "'$RESTORE_SESSION' is unfinished: tmux could not create it" ;;
+		1)
+			if [ "$(tmux display-message -p "#{pid}" 2>/dev/null)" = "$SERVER_PID" ]; then
+				report "'$RESTORE_SESSION' is unfinished: tmux could not create it"
+			else
+				report "'$RESTORE_SESSION' skipped: the tmux server has ended"
+			fi ;;
 		3) report "'$RESTORE_SESSION' is unfinished: this version of tmux can't give a session that name" ;;
 		4) report "'$RESTORE_SESSION' skipped: it was closed" ;;
 	esac
@@ -756,7 +760,7 @@ create_with_session() { # command...
 
 # Restores a session that shares the windows of another one, its original. That one comes
 # first, whatever its age.
-restore_member() { # session with the snapshot
+restore_member() { # snapshot file
 	local member="$SAVED_NAME" original id _
 	IFS="$f" read -r _ _ _ original <<< "$(layout_lines group | head -1)"
 	remove_work_folder
@@ -773,7 +777,7 @@ restore_member() { # session with the snapshot
 	fi
 	TARGET=""
 	reset_session
-	if load_snapshot "$(snapshot_last "$1")" && create_with_session create_session -t "$id:"; then
+	if load_snapshot "$1" && create_with_session create_session -t "$id:"; then
 		run_hook "pre-restore-all"
 		finish_session
 	fi
@@ -811,6 +815,8 @@ finish_session() {
 			KEPT="true"
 			report "'$name' keeps its shell in the place of: $IDLE"
 		fi
+		[ -z "$NOT_TYPED" ] ||
+			report "'$name': not started, because something else runs in the pane: $NOT_TYPED"
 		[ -z "$REFUSED" ] || report "'$name': not started, because it can't be typed safely: $REFUSED"
 	fi
 	remove_work_folder

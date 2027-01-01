@@ -45,7 +45,13 @@ words()    { printf '%s\n' "$@"; }
 
 # The pane that gets every command records what arrives in it. Its program is the
 # session's default-shell, so that it counts as an idle shell.
-stop_here() { _ko "setup: $1"; teardown; finish; exit 1; }
+stop_here() { # reason
+	_ko "setup: $1"
+	teardown
+	case "$BIN_DIR" in */persist-test-bin.*) rm -r "$BIN_DIR" ;; esac
+	finish
+	exit 1
+}
 setup
 RECORD="$BIN_DIR/record"
 : > "$RECORD"
@@ -55,7 +61,7 @@ tmuxp set-option -t "$typist:" default-shell "$CAT"
 tmuxp set-option -t "$typist:" @persist-session "restoring-$$-1"
 RECORDER="$(tmuxp list-panes -t "$typist:" -F '#{pane_id}')"
 records() { [ -e "$BIN_DIR/recording" ] && [ "$(tmuxp list-panes -t "$typist:" -F '#{pane_current_command}')" = cat ]; }
-poll_until 10 records || _ko "setup: a pane that records"
+poll_until 10 records || stop_here "a pane that records"
 tmuxp run-shell "echo \"\$TMUX\" > '$BIN_DIR/TMUX'"
 RECORDER_TMUX="$(cat "$BIN_DIR/TMUX")"
 # Without $TMUX the product would reach the user's own server.
@@ -95,14 +101,19 @@ typed() { # the same arguments
 	type_command "$@" >/dev/null
 	tmuxp send-keys -t "$RECORDER" -l "$MARK"
 	poll_until 10 mark_arrived || { echo "<nothing arrives>"; return; }
-	arrived="$(cat "$RECORD")"
+	# bash drops NUL bytes, and line breaks at the end of a "$(...)". So both are made visible.
+	arrived="$(LC_ALL=C tr '\000' '\001' < "$RECORD")"
 	arrived="${arrived%"$MARK"}"
 	case "$arrived" in
 		"") ;;
+		$'\r'|*$'\n\r') printf '%s\n' "$arrived<extra Enter>" ;;
 		*$'\r') printf '%s\n' "${arrived%$'\r'}" ;;
 		*) printf '%s\n' "$arrived<no Enter>" ;;
 	esac
 }
+
+ready="$(typed 'persist-view ready')"
+[ "$ready" = 'persist-view ready' ] || stop_here "a plain command does not arrive as it is (got '$ready'). Does type_command still prepare what restore_pane_process needs?"
 
 assert_unchanged() { assert_eq "$(typed "$1")" "$1" "typed as it was: $1"; }
 assert_unchanged 'claude --resume 0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0 --model=opus'

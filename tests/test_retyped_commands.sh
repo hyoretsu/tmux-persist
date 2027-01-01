@@ -33,6 +33,8 @@ for pane in $(tmux list-panes -s -t "$1" -F '#{pane_id}'); do
 	done
 done
 EOF
+# Names that send-keys reads as a key and as an option.
+for name in Home -l; do printf '#!/bin/sh\necho ran > "%s/args.%s"\n' "$BIN_DIR" "$name" > "$BIN_DIR/$name"; done
 chmod +x "$BIN_DIR"/*
 
 pwned()    { \grep -qx "$1" "$PWNED_LOG"; }
@@ -114,6 +116,7 @@ inline='"~rails server->cd /r && rails s *" "~old->a && b" "~quoted->sh -c '\''r
 assert_eq "$(typed '/r/ruby script/rails server -p 80' "$inline")" 'cd /r && rails s -p 80' "inline strategy: ordinary arguments"
 assert_eq "$(typed '/r/ruby script/rails server a;pwned x,y &' "$inline")" "cd /r && rails s 'a;pwned' x,y '&'" "inline strategy: hostile arguments"
 assert_eq "$(typed '/r/old x;y' "$inline")" 'a && b' "inline strategy without arguments is typed as it is"
+assert_eq "$(cd "$PLUGIN_DIR" && typed 'x a b' '"x->foo * && bar"')" 'foo a b && bar' "inline strategy: * is not a file name pattern"
 assert_eq "$(typed '/r/quoted a b' "$inline")" "sh -c 'run a b'" "inline strategy: ordinary arguments inside quotes"
 assert_eq "$(typed '/r/quoted a $(pwned)' "$inline")" '' "inline strategy: hostile arguments inside quotes are not typed"
 assert_eq "$(typed '/r/after a;b' "$inline")" '' "inline strategy: hostile arguments after quotes are not typed"
@@ -133,6 +136,14 @@ assert_eq "$(words "$@")" "$(words "${saved_words[@]}")" "escaped words are kept
 assert_eq "$(typed "$(printf '%q ' persist-view $'a\nb')")" '' "escaped newline is not typed"
 assert_eq "$(typed 'persist-view a\;b c')" "persist-view 'a'\\\\';b' c" "a backslash in unescaped text is literal"
 
+for bash in "$(command -v bash)" /bin/bash; do
+	saved="$(LC_ALL=C "$bash" -c 'printf "%q " "$@"' - "${saved_words[@]}")"
+	eval "set -- $(typed "$saved")"
+	assert_eq "$(words "$@")" "$(words "${saved_words[@]}")" "escaped words are kept, saved by $bash in the C locale"
+done
+assert_eq "$(typed "tail \$'caf\\303\\251 it\\'s \\\\.log' ")" $'tail \'caf\303\251 it\'\\\'\'s \'\\\\\'.log\'' "bytes of a UTF-8 character are decoded"
+assert_eq "$(typed "tail \$'caf\\303.log' ")" '' "a decoded byte that is not UTF-8 is not typed"
+assert_eq "$(typed "tail \$'a\\nb' ")" '' "an escaped newline in a word is not typed"
 # Text can imitate that format. It is still checked and quoted.
 assert_eq "$(typed "tail \$'\\381\\393pwned\\395' ")" '' "invalid octal does not become control characters"
 assert_eq "$(typed "tail \$'\\001\\015' ")" '' "octal does not become control characters"
@@ -151,7 +162,7 @@ done
 # --- typed into real shells ---
 setup
 tmuxp set -g @persist-save-on-exit off
-tmuxp set -g @persist-processes 'persist-view "~run-rails->pwned inline-ok && persist-view inline *"'
+tmuxp set -g @persist-processes 'persist-view Home -l "~run-rails->pwned inline-ok && persist-view inline *"'
 tmuxp set -g @persist-hook-pre-restore-pane-processes "$BIN_DIR/wait-for-prompts \"\$RESTORE_SESSION\""
 load_plugin
 tmuxp set-hook -gu session-created
@@ -190,7 +201,7 @@ ARGS=(
 )
 all_recorded() { # shell
 	local id
-	for id in "${IDS[@]}" ordinary inline; do [ -e "$BIN_DIR/args.$id" ] || return 1; done
+	for id in "${IDS[@]}" ordinary inline Home -l; do [ -e "$BIN_DIR/args.$id" ] || return 1; done
 }
 
 # "2.1.358" is also the saved name of the running program, as with claude.
@@ -202,7 +213,7 @@ check_shell() { # shell
 		[ -z "$path" ] && path="$BIN_DIR/" || path=""
 		commands+=("${path}persist-view ${IDS[i]} ${ARGS[i]}")
 	done
-	commands+=("$BIN_DIR/persist-view ordinary $ordinary" "/x/run-rails a;pwned inline b")
+	commands+=("$BIN_DIR/persist-view ordinary $ordinary" "/x/run-rails a;pwned inline b" Home '-l a')
 	rm -f "$BIN_DIR"/args.* "$BIN_DIR/redirected"
 	: > "$PWNED_LOG"
 	tmuxp set -g default-shell "$(command -v "$shell")"
@@ -215,6 +226,8 @@ check_shell() { # shell
 	done
 	assert_eq "$(recorded ordinary)" "$(set -f; words ordinary $ordinary)" "$shell: ordinary arguments arrive unchanged"
 	assert_eq "$(recorded inline)" "$(words inline 'a;pwned' inline b)" "$shell: inline strategy arguments arrive literally"
+	assert_file "$BIN_DIR/args.Home" "$shell: a command named like a key is typed"
+	assert_file "$BIN_DIR/args.-l" "$shell: a command named like an option is typed"
 	assert_eq "$(cat "$PWNED_LOG")" inline-ok "$shell: only the inline strategy's own command ran"
 	assert_no_file "$BIN_DIR/redirected" "$shell: no redirection"
 	tmuxp kill-session -t "$shell"
@@ -263,10 +276,14 @@ assert_eq "$(cat "$PWNED_LOG")" '' "saved commands: nothing else ran"
 mkdir "$BIN_DIR/stub"
 cat > "$BIN_DIR/stub/pgrep" <<EOF
 #!/bin/sh
-end="\$3"
-[ "\$2" = -d ] || end="
+# Like macOS pgrep: the delimiter only goes between processes, then a newline.
+end="
 "
-printf '101 '; cat "$BIN_DIR/command"; printf '%s102 other x%s' "\$end" "\$end"
+[ "\$2" = -d ] && end="\$3"
+[ "\$2" = -d ] && [ -e "$BIN_DIR/busybox" ] && exit 1
+printf '101 '; cat "$BIN_DIR/command"
+[ -e "$BIN_DIR/single" ] || printf '%s102 other x' "\$end"
+echo
 EOF
 printf '#!/bin/sh\necho "   55 tail x y"\necho "   55 other"\n' > "$BIN_DIR/stub/ps"
 chmod +x "$BIN_DIR"/stub/*
@@ -283,6 +300,18 @@ assert_saved 'tail x;y' ':tail x;y' "pgrep: only the first process is saved"
 assert_saved $'tail a\nb' ':' "a command with a newline is not saved"
 assert_saved $'tail a\n' ':' "a command ending in a newline is not saved"
 assert_saved $'tail a\tb' ':' "a command with a tab is not saved"
+touch "$BIN_DIR/single"
+assert_saved 'tail x;y' ':tail x;y' "pgrep: a single process is saved"
+assert_saved $'tail a\n' ':' "a single command ending in a newline is not saved"
+assert_saved $'tail a\nb' ':' "a single command with a newline is not saved"
+touch "$BIN_DIR/busybox"
+assert_saved 'tail x;y' ':tail x;y' "pgrep without -d: a single process is saved"
+assert_saved $'tail a\nb' ':' "pgrep without -d: a command with a newline is not saved"
+rm -f "$BIN_DIR/single" "$BIN_DIR/busybox"
+head -c 200000 /dev/zero | tr '\0' x > "$BIN_DIR/command"
+SECONDS=0
+PATH="$BIN_DIR/stub:$PATH" "$PLUGIN_DIR/save_command_strategies/pgrep.sh" 55 | wc -c | grep -q 200001 && [ "$SECONDS" -lt 3 ] &&
+	_ok "pgrep: a very long command is saved quickly" || _ko "pgrep: a very long command is saved quickly ($SECONDS s)"
 echo 'shopt -s xpg_echo' > "$BIN_DIR/xpg_echo"
 tmuxp set-environment -g BASH_ENV "$BIN_DIR/xpg_echo"
 forged='tail x\npane\tstub\t9\t1\t:*\t0\tt\t:/\t1\ttail\t:tail x'
@@ -324,6 +353,48 @@ assert_eq "$(sort -u "$PWNED_LOG")" '' "formats in a snapshot are not run"
 assert_eq "$(tmuxp list-panes -s -t formats -F '#{pane_title}')" "$(words 'title#(pwned title-session)' 'title#(pwned title-split)' 'title#(pwned title-window)')" "pane titles with a format are restored"
 assert_eq "$(tmuxp list-panes -s -t formats -F '#{pane_current_path}' | sed 's/.*dir#/dir#/')" "$(words 'dir#(pwned dir-session)' 'dir#(pwned dir-split)' 'dir#(pwned dir-window)')" "directories with a format are restored"
 assert_eq "$(tmuxp display-message -p -t formats:0 '#{window_name}')" 'name#(pwned name)' "a window name with a format is restored"
+
+tmuxp kill-session -t formats
+
+# --- names, titles and directories come back exactly ---
+# A backslash is doubled, as some tmux versions save it.
+NAMES=('a##b' 'a#Sb' 'a#' 'a#,b' 'C#Sharp' 'a#{host}b' 'a#(x)' 'a#[x]' 'a##[x]' 'a###[x]#' 'a\\b' 'a;' 'a\\;' '-ab')
+i=0
+for name in "${NAMES[@]}"; do
+	mkdir -p "$BIN_DIR/names/$name"
+	printf 'pane\tnames\t%s\t1\t:*\t0\t%s\t:%s\t1\tx\t:\n' "$i" "$name" "$BIN_DIR/names/$name"
+	printf 'window\tnames\t%s\t:%s\t1\t:*\tx\toff\n' "$i" "$name"
+	i=$((i + 1))
+done > "$TEST_PERSIST_DIR/names_20200101T000000.txt"
+ln -sf names_20200101T000000.txt "$TEST_PERSIST_DIR/names_last"
+restore names
+for ((i = 0; i < ${#NAMES[@]}; i++)); do
+	assert_eq "$(tmuxp display-message -p -t "names:$i" '#{window_name}')" "${NAMES[i]}" "window name ${NAMES[i]}"
+	assert_eq "$(tmuxp display-message -p -t "names:$i" '#{pane_title}')" "${NAMES[i]}" "pane title ${NAMES[i]}"
+	assert_eq "$(tmuxp display-message -p -t "names:$i" '#{pane_current_path}' | sed 's,.*/names/,,')" "${NAMES[i]}" "directory ${NAMES[i]}"
+done
+tmuxp kill-session -t names
+name='s#Sb##;'
+format_name="$(printf 'pane\t%s\t0\t1\t:*\t0\tt\t:/\t1\tx\t:\n' "$name")"
+echo "$format_name" > "$TEST_PERSIST_DIR/named_20200101T000000.txt"
+ln -sf named_20200101T000000.txt "$TEST_PERSIST_DIR/named_last"
+restore named
+assert_contains "$(tmuxp list-sessions -F '#{session_name}')" "$name" "session name $name"
+
+mkdir "$BIN_DIR/names/El Gato"
+printf 'pane\told-dir\t0\t1\t:*\t0\tt\t:%s\t1\tx\t:\n' "$BIN_DIR/names/El\\ Gato" > "$TEST_PERSIST_DIR/old-dir_20200101T000000.txt"
+ln -sf old-dir_20200101T000000.txt "$TEST_PERSIST_DIR/old-dir_last"
+restore old-dir
+assert_contains "$(tmuxp display-message -p -t old-dir: '#{pane_current_path}')" "/names/El Gato" "an old snapshot's escaped space in a directory"
+
+# --- a forged number is not run as a tmux command (last: it stopped the server) ---
+{
+	printf 'pane\tforged\t0\t1\t:*\t0\tt\t:/\t1\tx\t:\n'
+	printf 'window\tforged\t0;\t:x\t1\t:*\tkill-server\toff\n'
+} > "$TEST_PERSIST_DIR/forged_20200101T000000.txt"
+ln -sf forged_20200101T000000.txt "$TEST_PERSIST_DIR/forged_last"
+restore forged
+tmuxp has-session -t forged 2>/dev/null && _ok "a forged window number is ignored" || _ko "a forged window number is ignored"
 
 teardown
 rm -rf "$BIN_DIR"

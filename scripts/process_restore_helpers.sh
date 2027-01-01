@@ -70,8 +70,8 @@ restore_pane_process() {
 #
 # The save strategies lose the original quotes, so words are split at spaces. The
 # exception is linux_procfs, which saves bash's "%q " output. If $2 looks like
-# that, a backslash in $1 is removed and the character after it is kept. Whichever
-# way the text is read, every word is checked and quoted the same.
+# that, $1 is unescaped. Whichever way the text is read, every word is checked and
+# quoted the same.
 _quote_saved_words() {
 	printf '%s\n' "$2" "$1" | LC_ALL=C awk -v charmap="$(locale charmap 2>/dev/null)" '
 		function end_word(   i, c, quoted, rest) {
@@ -110,14 +110,24 @@ _quote_saved_words() {
 		{
 			for (i = 1; i <= length($0); i++) {
 				c = substr($0, i, 1)
-				if (c == " ") { end_word(); continue }
-				# "%q" only uses $\047...\047 for characters that are refused anyway.
-				if (escaped && c == "$") { failed = 1; exit }
+				if (c == " " && !ansi) { end_word(); continue }
 				in_word = 1
-				if (escaped && c == "\\") c = substr($0, ++i, 1)
-				else if (escaped && c == "\047") c = "" # half of an empty word
+				if (escaped && c == "\\") {
+					c = substr($0, ++i, 1)
+					# In $\047...\047 only bytes from \200 and punctuation are
+					# accepted: the others are control characters.
+					if (ansi && substr($0, i, 3) ~ /^[23][0-7][0-7]$/) {
+						c = sprintf("%c", c * 64 + substr($0, i + 1, 1) * 8 + substr($0, i + 2, 1))
+						i += 2
+					} else if (ansi && c !~ /[\\\047"?]/) { failed = 1; exit }
+				} else if (escaped && c == "$" && !ansi) {
+					ansi = 1; i++; c = ""
+				} else if (escaped && c == "\047") {
+					ansi = 0; c = "" # the end of it, or half of an empty word
+				}
 				word = word c
 			}
+			if (ansi) failed = 1
 			end_word()
 		}
 		END { if (failed) exit 1; print line }
@@ -157,7 +167,9 @@ _restore_all_processes() {
 _process_on_the_restore_list() {
 	local pane_full_command="$1"
 	# TODO: make this work without eval
-	eval set $(_restore_list)
+	set -f # "*" in an inline strategy is not a file name pattern
+	eval set -- $(_restore_list)
+	set +f
 	local proc
 	local match
 	for proc in "$@"; do
@@ -257,7 +269,9 @@ _proc_starts_with_tildae() {
 _get_inline_strategy() {
 	local pane_full_command="$1"
 	# TODO: make this work without eval
-	eval set $(_restore_list)
+	set -f # "*" in an inline strategy is not a file name pattern
+	eval set -- $(_restore_list)
+	set +f
 	local proc
 	local match
 	for proc in "$@"; do

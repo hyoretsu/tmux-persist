@@ -11,15 +11,21 @@ exit_safely_if_empty_ppid() {
 }
 
 full_command() {
-	# Arguments are printed as they are, newlines included. The delimiter tells
-	# them from the end of the first process, which is the only one that is saved.
+	# Only the first process is saved, and not if it has a newline, which pgrep
+	# prints as it is. The delimiter, printed between processes, tells them apart.
+	# Without "-d" (BusyBox) a pane is only saved if it runs a single process.
 	local delimiter="|$$-$RANDOM$RANDOM|"
-	local command="$(\pgrep -lf -d "$delimiter" -P "$PANE_PID")"
-	command="${command%%"$delimiter"*}"
-	case "$command" in
-		*$'\n'*) ;; # can't be restored
-		*) printf '%s\n' "${command#* }" ;;
-	esac
+	{ \pgrep -lf -d "$delimiter" -P "$PANE_PID" 2>/dev/null || \pgrep -lf -P "$PANE_PID"; } |
+		LC_ALL=C awk -v delimiter="$delimiter" '
+			NR > 1 { command = ""; exit }
+			{
+				command = $0
+				sub(/^[^ ]* /, "", command)
+				end = index(command, delimiter)
+				if (end) { command = substr(command, 1, end - 1); exit }
+			}
+			END { print command }
+		'
 }
 
 main() {

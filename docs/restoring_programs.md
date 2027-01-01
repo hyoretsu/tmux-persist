@@ -72,9 +72,10 @@ wrote it: only the arguments that replace `*` are quoted.
   `/opt/top secret/deploy` looks like `/opt/top` with an argument, so it is typed
   if `top` is on the list, and the shell looks for `/opt/top`.
 - The snapshot does not say which save strategy was used. Text that ends in a space
-  and has a backslash before each special character is taken for `linux_procfs`
-  output: those backslashes are removed, and the command is not restored if it has
-  a word like `$'...'`.
+  and has a backslash before each special character, or words like `$'...'`, is
+  taken for `linux_procfs` output and unescaped.
+- With the `pgrep` save strategy on a system whose `pgrep` has no `-d` (BusyBox), a
+  command is only saved if it is the only process started from the pane's shell.
 
 ### Clarifications <a name="clarfications"></a>
 

@@ -34,12 +34,12 @@ if [ -e "$BIN_DIR/close" ]; then
 		"$TEST_TMUX" kill-session -t "\$id:"
 	fi
 fi
-lists_names() { [[ "\$call" == list-sessions*"#{session_name}"* && "\$call" != *session_grouped* ]]; }
-if [ -e "$BIN_DIR/no-list" ] && lists_names; then
+lists_sessions() { [[ "\$call" == list-sessions* && "\$call" != *session_grouped* ]]; }
+if [ -e "$BIN_DIR/no-list" ] && lists_sessions; then
 	[ ! -s "$BIN_DIR/no-list" ] || "$TEST_TMUX" "\$@" | /usr/bin/head -1
 	exit 1
 fi
-if [ -e "$BIN_DIR/only" ] && lists_names; then
+if [ -e "$BIN_DIR/only" ] && lists_sessions; then
 	exec "$TEST_TMUX" "\$@" -f "#{==:#{session_name},\$(<"$BIN_DIR/only")}"
 fi
 if [[ "\$call" == display-message* ]] && [ -e "$BIN_DIR/slow" ]; then

@@ -132,7 +132,8 @@ strip_trailing_blank_lines() {
 # also if it looks like a prompt or repeats one. So every save ends with an invisible
 # mark, a concealed space, that is still there after a restore. The lines between the
 # last mark and the cursor are what a new shell drew, and go, if
-#   - the same lines are right above the mark, and
+#   - the same lines are right above the mark, or if that is where a shell was closed at
+#     the same prompt, right above this prompt, and
 #   - nothing was run since: no line has a word of the line of the cursor (like "$"),
 #     and the line above the cursor is there only once.
 #
@@ -149,16 +150,21 @@ strip_trailing_prompt() { # [closing]
 		# The left side of a prompt where a shell was closed.
 		function left(s) { sub(/  .*/, "", s); sub(/ (exit|logout)$/, "", s); return same_numbers(s) }
 		function closed_at(i) { return i - (text[i] == "exit" || text[i] == "logout") }
+		# True if the text above the last mark ends where a shell was closed at the same prompt.
+		function closed_before(i) {
+			return above[i] && left(text[i]) != "" && left(text[closed_at(above[i])]) == left(text[i])
+		}
 		function was_prompt(i,  p, j) {
+			if (closed_before(i)) return 1
 			p = left(text[i])
 			if (p == "") return 0
-			if (above[i] && left(text[closed_at(above[i])]) == p) return 1
 			for (j = 1; j < i; j++) if (index(same_numbers(text[j]), p " ") == 1) return 1
 			return 0
 		}
 		# True if the lines from i to the cursor are only what a new shell drew.
 		function redrawn(i,  n, j, w, words) {
-			n = cursor - i
+			# n: how far up the same lines must be
+			n = cursor - 1 - (closed_before(cursor) ? closed_at(i - 1) - 1 : i - 1)
 			if (i <= n) return 0
 			words = split(text[cursor], word, " ")
 			for (j = i; j < cursor; j++) {

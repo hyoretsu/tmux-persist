@@ -199,9 +199,9 @@ capture_pane_contents() {
 	tmux capture-pane -epJ -S "$start_line" -t "$pane_id" \; \
 		capture-pane -p -t "$pane_id" \; \
 		display-message -p -F "#{cursor_x} #{cursor_y} #{pane_height} #{||:#{m/r:$shells,#{pane_current_command}},#{==:#{pane_current_command},#{b:default-shell}}}" \
-		-t "$pane_id" > "$capture" || return
+		-t "$pane_id" > "$capture" || { note_failure; return; }   # also if the file can't be opened
 	read -r lines filter < <(capture_filter "$capture" "$inside")
-	[ -n "$filter" ] && head -n "$lines" "$capture" | $filter > "$file" || note_failure
+	[ -n "$filter" ] && ( set -o pipefail; head -n "$lines" "$capture" | $filter > "$file" ) || note_failure
 	[ -s "$file" ] || rm -f "$file"   # nothing to restore
 }
 

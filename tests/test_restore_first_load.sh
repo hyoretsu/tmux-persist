@@ -48,7 +48,7 @@ used_from_the_start() {
 	run_background_job "$pane"
 	note_pane busy "$pane" "$job"
 	lone_snapshot busy
-	freeze_aged busy 2
+	appear_aged busy 2
 	tmuxp set -g @persist-auto-restore on
 	load
 	assert_survives busy "$label: the pane is kept"

@@ -120,7 +120,7 @@ changes_during_restore() { # session label change [hook]
 # Each sets $watched if another pane than the old one must survive, and $job.
 start_program()  { run_program "$old" live; }
 open_window()    { tmuxp new-window -d -t "$session:7"; }
-late_job()       { run_background_job "$old"; freeze_aged "$session" 7; }
+late_job()       { run_background_job "$old"; appear_aged "$session" 7; }
 age_passes()     { appear_aged "$session" 60; }
 replace_shell()  { type_line "$old" "exec sleep 600"; poll_until 10 _runs_sleep; }
 _runs_sleep()    { [ "$(pane_value "$old" '#{pane_current_command}')" = sleep ]; }

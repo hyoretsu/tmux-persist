@@ -2,6 +2,7 @@
 
 CURRENT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 
+source "$CURRENT_DIR/target_helpers.sh"
 source "$CURRENT_DIR/variables.sh"
 source "$CURRENT_DIR/helpers.sh"
 source "$CURRENT_DIR/spinner_helpers.sh"
@@ -36,7 +37,7 @@ fi
 FAILED_CALLS=""
 FAILED_FOR="-"
 tmux() {
-	command tmux "$@" && return
+	command tmux -u "$@" && return
 	local status=$?
 	note_failure
 	return "$status"

@@ -5,41 +5,47 @@
 source "$(dirname "$0")/helpers/test_helpers.sh"
 
 # A stand-in for tmux, found first in $PATH by the plugin's scripts only.
-#   - Right before the windows of the session in "close" are listed, that session is
-#     killed, so its save is dropped.
-#   - With "no-list", the sessions can't be listed, or only the first lines in it are.
-#   - The sessions in "only" are listed as if they were all.
+#   - Right before the windows of the session "closing", whose id is in "close", are
+#     listed, that session is killed, so its save is dropped.
+#   - With "no-list", the sessions can't be listed, or only the first if it is not empty.
+#   - The session in "only" is listed as if it were all.
 #   - With "slow", the spinner's messages take a while, and "order" gets every message.
 #   - tmux kills a "#()" job when the client that started it exits, so clients that
-#     show a "not saved" message are held.
-BIN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/persist-test-bin.XXXXXX")"
-REAL_TMUX="$(type -P tmux)"
+#     show a "not saved" or "no session named" message are held.
+# A leading -u is not counted. It calls everything by full path, and never another
+# stand-in.
+new_test_folder BIN_DIR
 cat > "$BIN_DIR/tmux" <<STUB
-#!/usr/bin/env bash
+#!/bin/bash
+[ -z "\$SI_ACTIVE" ] || { echo "\$*" >> "$BIN_DIR/recursion"; exit 97; }
+export SI_ACTIVE=1
+call="\$*"
+[ "\$1" = -u ] && call="\${call#-u }"
 if [ -e "$BIN_DIR/close" ]; then
-	name="\$(cat "$BIN_DIR/close")"
-	if [[ "\$*" == "list-windows -t \$name: -F window"* ]]; then
-		rm -f "$BIN_DIR/close"
-		"$REAL_TMUX" kill-session -t "\$name"
+	id="\$(<"$BIN_DIR/close")"
+	if [[ "\$call" == "list-windows -t closing: -F window"* || "\$call" == "list-windows -t \$id: -F window"* ]]; then
+		/bin/rm -f "$BIN_DIR/close"
+		"$TEST_TMUX" kill-session -t "\$id:"
 	fi
 fi
-if [ -e "$BIN_DIR/no-list" ] && [[ "\$1 \$3" == "list-sessions #{session_name}" ]]; then
-	cat "$BIN_DIR/no-list"
+lists_names() { [[ "\$call" == list-sessions*"#{session_name}"* && "\$call" != *session_grouped* ]]; }
+if [ -e "$BIN_DIR/no-list" ] && lists_names; then
+	[ ! -s "$BIN_DIR/no-list" ] || "$TEST_TMUX" "\$@" | /usr/bin/head -1
 	exit 1
 fi
-if [ -e "$BIN_DIR/only" ] && [[ "\$1 \$3" == "list-sessions #{session_name}" ]]; then
-	exec cat "$BIN_DIR/only"
+if [ -e "$BIN_DIR/only" ] && lists_names; then
+	exec "$TEST_TMUX" "\$@" -f "#{==:#{session_name},\$(<"$BIN_DIR/only")}"
 fi
-if [[ "\$1" == display-message ]] && [ -e "$BIN_DIR/slow" ]; then
-	[[ "\$*" != *Saving...* ]] || sleep 0.6
-	"$REAL_TMUX" "\$@"
+if [[ "\$call" == display-message* ]] && [ -e "$BIN_DIR/slow" ]; then
+	[[ "\$call" != *Saving...* ]] || /bin/sleep 0.6
+	"$TEST_TMUX" "\$@"
 	echo "\$*" >> "$BIN_DIR/order"
 	exit
 fi
-if [[ "\$1" == display-message && "\$*" == *"not saved"* ]]; then
-	exec "$REAL_TMUX" "\$@" \; run-shell "sleep 0.5"
+if [[ "\$call" == display-message*"not saved"* || "\$call" == display-message*"no session named"* ]]; then
+	exec "$TEST_TMUX" "\$@" \; run-shell "sleep 0.5"
 fi
-exec "$REAL_TMUX" "\$@"
+exec "$TEST_TMUX" "\$@"
 STUB
 printf '#!/bin/sh\necho "$1" >> "%s"\n' "$BIN_DIR/log" > "$BIN_DIR/pwned"
 chmod +x "$BIN_DIR/tmux" "$BIN_DIR/pwned"
@@ -54,6 +60,7 @@ tmuxp set -g @persist-save-on-exit off
 tmuxp set -g message-limit 10000
 tmuxp new-session -d -s work
 tmuxp new-session -d -s zz
+tmuxp new-session -d -s foobar
 attach_control_client work
 
 pwned()    { \grep -qx "$1" "$BIN_DIR/log"; }
@@ -65,9 +72,11 @@ messages() { shown "$1" | wc -l | tr -d ' '; }
 job_done() { ! kill -0 "$1" 2>/dev/null; }
 
 # Runs save.sh with exactly these arguments and sets $status, $saved (new "saved!"
-# messages) and $dropped (the new "not saved" message).
+# messages), $dropped (the new "not saved" message) and $missing (the number of new
+# "no session named" messages).
 run_save() { # [args...]
 	local before="$(messages 'environment saved!')" dropped_before="$(messages 'not saved')"
+	local missing_before="$(messages 'no session named')"
 	# Through a file: run-shell would expand formats in the arguments.
 	{
 		printf '%q ' "$PLUGIN_DIR/scripts/save.sh" "$@"
@@ -84,6 +93,7 @@ run_save() { # [args...]
 	wait "$job" 2>/dev/null
 	status="$(cat "$BIN_DIR/status" 2>/dev/null || echo "none, save.sh did not finish")"
 	saved=$(( $(messages 'environment saved!') - before ))
+	missing=$(( $(messages 'no session named') - missing_before ))
 	dropped=""
 	# Newest first or last, depending on the tmux version: compare by count.
 	[ "$(messages 'not saved')" -gt "$dropped_before" ] && dropped="$(shown 'not saved')"
@@ -102,6 +112,15 @@ assert_dropped() { # label name...
 	assert_eq "$status" "0" "$label: exit code"
 }
 
+assert_missing() { # label name
+	assert_eq "$saved" "0" "$1: does not say saved"
+	[ "$missing" -gt 0 ] && _ok "$1: shows a message about it" || _ko "$1: shows a message about it"
+	# at the end of the message, so that the name is exactly this one
+	shown "no session named $2" | sed 's/[[:space:]]*$//' | \grep -q "$(printf '%s' "$2" | sed 's/[][*^$.\]/\\&/g')\$" &&
+		_ok "$1: says that there is no session of this name" || _ko "$1: says that there is no session of this name"
+	assert_eq "$status" "0" "$1: exit code"
+}
+
 # --- saved, and saved again without changes ---
 for format in together separate; do
 	tmuxp set -g @persist-snapshot-format "$format"
@@ -118,9 +137,12 @@ assert_saved "all"
 
 # --- dropped: a session that does not exist, or that closes during the save ---
 run_save missing
-assert_dropped "missing session" missing
-tmuxp new-session -d -s closing
-echo closing > "$BIN_DIR/close"
+assert_missing "missing session" missing
+run_save foo
+assert_missing "missing session, similar name live" foo
+assert_eq "$missing" "1" "missing session, similar name live: one message"
+assert_eq "$(ls "$TEST_PERSIST_DIR" | \grep -c '^foo_')" "0" "missing session, similar name live: nothing is stored"
+tmuxp new-session -d -P -F '#{session_id}' -s closing > "$BIN_DIR/close"
 run_save all
 assert_dropped "one of all closes" closing
 assert_not_contains "$dropped" "'zz'" "one of all closes: does not name the saved ones"
@@ -217,7 +239,7 @@ run_save all
 rm -f "$BIN_DIR/no-list"
 assert_eq "$saved" "0" "sessions can't be listed: does not say saved"
 assert_contains "$dropped" "not saved" "sessions can't be listed: says not saved"
-echo work > "$BIN_DIR/no-list"
+echo first > "$BIN_DIR/no-list"
 run_save all
 rm -f "$BIN_DIR/no-list"
 assert_eq "$saved" "0" "only some sessions can be listed: does not say saved"
@@ -227,7 +249,7 @@ assert_contains "$dropped" "not saved" "only some sessions can be listed: says n
 : > "$BIN_DIR/slow"
 for i in 1 2 3; do   # a message is almost always, but not certainly, under way at the end
 	run_save missing
-	assert_contains "$(tail -1 "$BIN_DIR/order")" "not saved" "the spinner's last message comes before the result ($i)"
+	assert_contains "$(tail -1 "$BIN_DIR/order")" "no session named missing" "the spinner's last message comes before the result ($i)"
 done
 rm -f "$BIN_DIR/slow"
 # TERM may be ignored, and then the spinner ignores it too
@@ -243,14 +265,14 @@ poll_payload control
 pwned control && _ok "control: payload runs from a format" || _ko "control: payload runs from a format"
 for name in 'a#(pwned job)' 'a##(pwned job)' 'a#{session_id}' '100%H' "it's"; do
 	run_save "$name"
-	assert_dropped "name $name" "$name"
+	assert_missing "name $name" "$name"
 done
 poll_payload after   # jobs run in the background: once this one is done, so is the payload
 pwned job && _ko "name is not executed (payload ran)" || _ok "name is not executed"
 
 # --- quiet stays quiet ---
 run_save quiet missing-quietly
-assert_eq "$saved$dropped$status" "00" "quiet: no message, exit code 0"
+assert_eq "$saved$dropped$missing$status" "000" "quiet: no message, exit code 0"
 
 # --- skipped on request of the user's own setting ---
 tmuxp set -g @persist-save-unnamed off
@@ -278,8 +300,8 @@ rm -f "$BIN_DIR/only"
 assert_dropped "only unnamed sessions, opted out" "$unnamed"
 assert_contains "$dropped" "@persist-save-unnamed is off" "only unnamed sessions, opted out: says why"
 
+assert_no_file "$BIN_DIR/recursion" "the stand-in was never nested"
 detach_all_control_clients
 teardown
-rm -f "$BIN_DIR"/*
-rmdir "$BIN_DIR"
+remove_test_folder "$BIN_DIR"
 finish

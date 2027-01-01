@@ -172,11 +172,25 @@ load_plugin
 tmuxp set-hook -gu session-created
 mkdir -p "$TEST_PERSIST_DIR/home/.config/fish"
 for rc in .profile .zshrc; do echo "PATH='$BIN_DIR':\$PATH" > "$TEST_PERSIST_DIR/home/$rc"; done
+# Ubuntu's /etc/zsh/zshrc runs compinit. Where other users can write to zsh's
+# directories, as on GitHub's runners, it asks a question, which takes the first
+# character typed.
+echo skip_global_compinit=1 > "$TEST_PERSIST_DIR/home/.zshenv"
 echo "setenv PATH '$BIN_DIR':\$PATH" > "$TEST_PERSIST_DIR/home/.tcshrc"
 echo "set -gx PATH '$BIN_DIR' \$PATH" > "$TEST_PERSIST_DIR/home/.config/fish/config.fish"
 tmuxp set-environment -g HOME "$TEST_PERSIST_DIR/home"
 tmuxp set-environment -gr ZDOTDIR
 tmuxp set-environment -gr XDG_CONFIG_HOME
+
+# After a failure, prints what the panes of a session show.
+show_panes_if_failed() { # session failures-before
+	[ "$TESTS_FAILED" -gt "$2" ] || return
+	local pane
+	for pane in $(tmuxp list-panes -s -t "$1" -F '#{pane_id}'); do
+		echo "    $1 $pane:"
+		pane_text "$pane" | sed '/^$/d; s/^/    | /'
+	done
+}
 
 # Writes a snapshot by hand, as an older version would have saved it, with one
 # window for each command line.
@@ -211,7 +225,7 @@ all_recorded() { # shell
 # "2.1.358" is also the saved name of the running program, as with claude.
 ordinary='--resume 0b1c-2d notes/2.1.358 --model=opus /p/a.txt http://h.example/?a=1&b=2 u@h:~/x a=~b 50% k:v a,b /a/2.1.358'
 check_shell() { # shell
-	local shell="$1" commands=() i path=""
+	local shell="$1" commands=() i path="" failed="$TESTS_FAILED"
 	for ((i = 0; i < ${#IDS[@]}; i++)); do
 		# every other command is started by its full path
 		[ -z "$path" ] && path="$BIN_DIR/" || path=""
@@ -234,6 +248,7 @@ check_shell() { # shell
 	assert_file "$BIN_DIR/args.-l" "$shell: a command named like an option is typed"
 	assert_eq "$(cat "$PWNED_LOG")" inline-ok "$shell: only the inline strategy's own command ran"
 	assert_no_file "$BIN_DIR/redirected" "$shell: no redirection"
+	show_panes_if_failed "$shell" "$failed"
 	tmuxp kill-session -t "$shell"
 }
 for shell in bash zsh dash tcsh fish; do
@@ -262,6 +277,12 @@ for id in bare full newline; do
 	tmuxp send-keys -t "$id" "$BIN_DIR/start $id" Enter
 	poll_until 10 test -e "$BIN_DIR/held.$id"
 	save "$id"
+	{
+		echo "pane pid: $(tmuxp display-message -p -t "$id" '#{pane_pid}'), processes:"
+		ps -ao ppid,pid,tty,args 2>&1 | \grep -F -e "$BIN_DIR/hold" -e PPID -e ps:
+		echo "saved:"
+		tar xzOf "$TEST_PERSIST_DIR/${id}_last" ./layout
+	} > "$BIN_DIR/saved.$id"
 	tmuxp kill-session -t "$id"
 done
 layout="$(tar xzOf "$TEST_PERSIST_DIR/newline_last" ./layout)"
@@ -271,7 +292,10 @@ for id in bare full; do
 	poll_until 10 test -e "$BIN_DIR/args.$id"
 done
 for id in bare full; do
+	failed="$TESTS_FAILED"
 	assert_eq "$(recorded "$id")" "$(words "$id" 'x;pwned' "$id" '$(pwned' "$id)")" "$id command: saved and restored literally"
+	[ "$TESTS_FAILED" = "$failed" ] || sed 's/^/    /' "$BIN_DIR/saved.$id"
+	show_panes_if_failed "$id" "$failed"
 done
 assert_eq "$(cat "$PWNED_LOG")" '' "saved commands: nothing else ran"
 

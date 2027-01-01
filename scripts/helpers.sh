@@ -685,7 +685,9 @@ restore_cutoff() {
 		[[ "$days" =~ ^[0-9]+$ ]] || days="$default_delete_backup_after"
 		# One day more, as in "find -mtime +7", which pruning uses.
 		cutoff=$((newest - (10#$days + 1) * 86400))
-		tmux set-option -g "$restore_cutoff_option" "$cutoff"
+		# Another restore can have set it meanwhile, which then counts.
+		on_server if-shell -F "#{?$restore_cutoff_option,,1}" "set-option -g $restore_cutoff_option '$cutoff'"
+		cutoff="$(tmux show-option -gqv "$restore_cutoff_option")"
 	fi
 	echo "$cutoff"
 }

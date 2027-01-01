@@ -230,7 +230,7 @@ tmuxp kill-session -t =-dash
 
 # --- a user hook that exits ends only that session's save ---
 for status_of_hook in 0 1 42 43; do
-	tmuxp set -g @persist-hook-post-save-layout "f() { \\grep -q \"\$(printf 'window\\tzz\\t')\" \"\$1\" && exit $status_of_hook; }; f"
+	tmuxp set -g @persist-hook-post-save-layout "f() { \\grep -q \"\$(printf 'window\\tzz\\t')\" \"\$1\" && echo \"\$1\" > '$BIN_DIR/staged' && exit $status_of_hook; }; f"
 	before="$(readlink "$TEST_PERSIST_DIR/work_last") $(readlink "$TEST_PERSIST_DIR/zz_last")"
 	next_second
 	run_save all
@@ -239,7 +239,8 @@ for status_of_hook in 0 1 42 43; do
 	assert_ne "$(readlink "$TEST_PERSIST_DIR/work_last")" "${before% *}" "hook exits with $status_of_hook, all: the others are saved"
 	run_save zz
 	assert_dropped "hook exits with $status_of_hook, single" zz
-	assert_no_file "$TEST_PERSIST_DIR/save" "hook exits with $status_of_hook: no staging files are left"
+	assert_contains "$(cat "$BIN_DIR/staged")" "/.save." "hook exits with $status_of_hook: it ran in the save's work folder"
+	assert_eq "$(find "$TEST_PERSIST_DIR" -name '.save.*')" "" "hook exits with $status_of_hook: no work folder is left"
 done
 tmuxp set -g @persist-hook-post-save-layout 'f() { cat >/dev/null; }; f'
 before="$(readlink "$TEST_PERSIST_DIR/work_last") $(readlink "$TEST_PERSIST_DIR/zz_last")"

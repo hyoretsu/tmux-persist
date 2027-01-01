@@ -6,6 +6,7 @@ source "$CURRENT_DIR/target_helpers.sh"
 source "$CURRENT_DIR/variables.sh"
 source "$CURRENT_DIR/helpers.sh"
 source "$CURRENT_DIR/spinner_helpers.sh"
+source "$CURRENT_DIR/state_helpers.sh"
 
 # delimiters
 d=$'\t'
@@ -321,9 +322,8 @@ dump_pane_contents() {
 # Builds the session's snapshot in the staging area: ./layout (+ ./pane_contents/).
 stage_session() {
 	local session="$1" layout_file="$(snapshot_layout_file "save")"
-	rm -rf "$(persist_dir)/save"
-	mkdir -p "$(persist_dir)/save"
-	local FAILED_CALLS="$(persist_dir)/save/failed_calls"
+	staging_empty
+	local FAILED_CALLS="$PERSIST_STAGING/failed_calls"
 
 	if is_session_grouped "$session"; then
 		# grouped sessions share the original session's layout, so we only
@@ -354,7 +354,7 @@ staging_failed() {
 	local live="$1" id
 	while IFS= read -r id; do
 		[[ "$id" == "-" || "$d${live//$'\n'/$d}$d" == *"$d$id$d"* ]] && return
-	done 2>/dev/null < "$(persist_dir)/save/failed_calls"
+	done 2>/dev/null < "$PERSIST_STAGING/failed_calls"
 	return 1
 }
 
@@ -372,27 +372,19 @@ staged_layout() {
 
 # Stages the session. Fails if the staged files must not become its snapshot, because
 # the session or the server is gone or was replaced, or because a needed call failed.
-# Sets the caller's $session to the name it is staged under: it may have been renamed.
+# Returns 2 if the session no longer has the name $1, under which it is staged.
 stage_complete_session() {
-	local live before identity name staged attempt result
+	local session="$1" live before identity staged attempt result
 	live="$(list_live_panes)" || return
 	identity="$(cut -f 5 <<< "$live" | head -1)"
 	[ "${identity##* }" = "$SERVER_PID" ] || return
-	name="$(cut -f 6 <<< "$live" | head -1)"
 	for attempt in 1 2 3; do
-		if [ "$name" != "$session" ]; then
-			session="$name"
-			# The list of groups has the old name.
-			GROUPED_SESSIONS_DUMP="$(dump_grouped_sessions)" || return
-			get_grouped_sessions "$GROUPED_SESSIONS_DUMP"
-		fi
 		before="$live"
 		result=1
 		stage_session "$session"
 		live="$(list_live_panes)" || return
 		[ "$(cut -f 5 <<< "$live" | head -1)" = "$identity" ] || return
-		name="$(cut -f 6 <<< "$live" | head -1)"
-		[ "$name" = "$session" ] || continue
+		[ "$(cut -f 6 <<< "$live" | head -1)" = "$session" ] || return 2
 		staging_failed "$live" && continue
 		staged="$(staged_layout "$session")" || continue
 		result=0
@@ -403,38 +395,100 @@ stage_complete_session() {
 		[ "$(sort <<< "$staged")" = "$(awk -F'\t' '{ print "pane", $3, $4 }
 			!seen[$3]++ { print "window", $3 }' <<< "$live" | sort)" ] && break
 	done
-	rm -f "$(persist_dir)/save/failed_calls"
+	rm -f "$PERSIST_STAGING/failed_calls"
 	return "$result"
+}
+
+# Prints the session's state. Fails if the session is gone, also if another server has
+# one with the same id now.
+live_state() {
+	[ "$(tmux display-message -p "#{pid}" 2>/dev/null)" = "$SERVER_PID" ] && session_state "$SAVE_TARGET"
+}
+
+# Whether the state $1 lets this save go ahead: 0, 3 if an automatic save has to skip
+# the session, or 4 if a running restore keeps a manual one away.
+state_allows_save() {
+	if show_output; then
+		[[ "$1" != restoring-* ]] || ! restore_owner_alive "$1" || return 4
+	else
+		autosave_allowed "$SAVE_TARGET" "$session" || return 3
+	fi
+}
+
+# The last check of a save: 2 if the state has changed since the session was staged.
+state_still_allows_save() {
+	local now
+	now="$(live_state)" || return 1
+	state_allows_save "$now" || return
+	[ "$now" = "$state" ] || return 2
+}
+
+# Says that automatic saving is paused because a restore was killed. Once a client has
+# seen it, the state keeps it from being said again.
+report_interrupted_restore() {
+	local message="tmux-persist: the restore of '$session' was interrupted. Automatic saving of it is paused until you restore it again or save it with the save key."
+	if display_message "$message"; then
+		session_state_set "$SAVE_TARGET" "$state" "unfinished"
+	else
+		echo "$message" >&2
+	fi
 }
 
 # Saves one session as a single snapshot file, "<session>_<timestamp>.tgz",
 # bundling its layout and (when enabled) its pane contents. Leaves the staging area to
-# save_or_note. Returns 0 only if the session has a snapshot of this moment.
+# save_or_note. Returns 0 only if the session has a snapshot of this moment, 3 or 4 if
+# its state does not allow saving (see state_allows_save), and 1 or 2 if that failed.
 save_session() {
-	local session="$1"
-
-	# The staged files must be private, but the hook below gets the user's own umask.
+	local session="$1" name state old attempt status
 	local user_umask="$(umask)"
-	umask 077
-	stage_complete_session || return 1
-	umask "$user_umask"
 
-	execute_hook "post-save-layout" "$(snapshot_layout_file "save")"
+	for attempt in 1 2 3; do
+		state="$(live_state)" || return 1
+		name="$(session_name_by_id "${SAVE_TARGET%:}")" || return 1
+		if [ "$name" != "$session" ]; then
+			session="$name"
+			# The list of groups has the old name.
+			GROUPED_SESSIONS_DUMP="$(dump_grouped_sessions)" || return 1
+			get_grouped_sessions "$GROUPED_SESSIONS_DUMP"
+		fi
+		old="$(snapshot_last "$session")"
+		if ! show_output && [[ "$state" == restoring-* ]] && ! restore_owner_alive "$state"; then
+			report_interrupted_restore
+			return 3
+		fi
+		state_allows_save "$state" || return
 
-	snapshot_create "$session"
+		# The staged files must be private, but the hook below gets the user's own umask.
+		umask 077
+		stage_complete_session "$session"
+		status=$?
+		umask "$user_umask"
+		[ "$status" -ne 2 ] || continue
+		[ "$status" -eq 0 ] || return 1
+
+		execute_hook "post-save-layout" "$(snapshot_layout_file "save")"
+
+		snapshot_create "$session" "$old" state_still_allows_save
+		status=$?
+		[ "$status" -eq 2 ] || break
+	done
+	if [ "$status" -eq 0 ] && show_output; then
+		session_state_set "$SAVE_TARGET" "$state" "done"
+	fi
+	return "$status"
 }
 
 SAVED="false"         # whether at least one session was saved
 NOT_SAVED=""          # for the message
 MISSING=""            # the message, if there is no session of the given name
 SKIPPED=""            # same, for sessions the user chose not to save
-UNSAVED_SESSIONS=()   # both kinds
+UNSAVED_SESSIONS=()   # both kinds, and those skipped because of their state
 
 # Saves a session and notes the outcome. In a subshell, so that a user hook that exits
-# ends only that. Whether the session was saved is told by a file, because the exit
-# status can be the hook's. Without input, or a hook could read the list of sessions.
+# ends only that. What save_session returned is told by a file, because the exit status
+# can be the hook's. Without input, or a hook could read the list of sessions.
 save_or_note() {
-	local session="$1" saved_file="$(persist_dir)/save/saved.$$"
+	local session="$1" result
 
 	# Skip unnamed (numeric-named) sessions, but only if the user explicitly
 	# opts out of saving them (@persist-save-unnamed off) - saved normally by
@@ -449,14 +503,21 @@ save_or_note() {
 		return
 	fi
 
-	( save_session "$session" && : > "$saved_file" ) < /dev/null
-	if [ -e "$saved_file" ]; then
+	staging_create "save" &&
+		( save_session "$session"; echo $? > "$PERSIST_STAGING/result" ) < /dev/null
+	result="$(cat "$PERSIST_STAGING/result" 2>/dev/null)"
+	if [ "$result" = 0 ]; then
 		SAVED="true"
 	else
 		UNSAVED_SESSIONS+=("$session")
-		NOT_SAVED+="${NOT_SAVED:+, }'$session'"
+		case "$result" in
+			3) ;;   # not a failure
+			4) NOT_SAVED+="${NOT_SAVED:+, }'$session' (it is being restored)" ;;
+			*) NOT_SAVED+="${NOT_SAVED:+, }'$session'" ;;
+		esac
 	fi
-	rm -rf "$(persist_dir)/save"
+	[ -z "$PERSIST_STAGING" ] || rm -rf "$PERSIST_STAGING"
+	unset PERSIST_STAGING   # a user's hook can start a restore
 }
 
 save_all() {
@@ -488,6 +549,7 @@ save_all() {
 	fi
 	get_grouped_sessions "$GROUPED_SESSIONS_DUMP"
 	ensure_persist_dir
+	remove_old_staging
 
 	if [ "$SAVE_ALL" = "true" ]; then
 		# Used by the auto-save-on-exit hooks: tmux gives no "current session"
@@ -530,6 +592,8 @@ main() {
 			else
 				display_message "Tmux environment saved!${SKIPPED:+ Skipped unnamed: $SKIPPED}"
 			fi
+		elif [ -n "$NOT_SAVED" ]; then
+			echo "tmux-persist: not saved: $NOT_SAVED" >&2
 		fi
 	fi
 	return 0   # also if nobody saw the message, or run-shell shows "returned 1"

@@ -11,7 +11,9 @@ Currently the following hooks are supported:
   Called after all sessions, panes and windows have been saved.
 
   Passed single argument of the state file. If the hook calls `exit`, the session
-  is not saved and its previous snapshot stays.
+  is not saved and its previous snapshot stays. Can run up to three times for one save
+  of a session, each time with a new file: if the session or its latest snapshot changes
+  during the save, the save starts over.
 
 - `@persist-hook-post-save-all`
 

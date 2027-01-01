@@ -226,11 +226,43 @@ server_ends() {
 	fi
 	finish_run all
 	assert_eq "$(tmuxp list-sessions -F '#{session_name}' 2>/dev/null)" "" "$label: no server is started again"
-	si_check "$label"
+	start_again "$label"
+}
+# The next case needs a server.
+_no_server() { ! tmuxp list-sessions >/dev/null 2>&1; }
+start_again() { # label
+	si_check "$1"
+	si_reset
+	si_ps terminal
+	tmuxp kill-server 2>/dev/null
+	poll_until 10 _no_server || _ko "setup: no server is left"
+	start_server
+	end_case "$1, afterwards"
+}
+
+# The server ends right before a restore creates a session.
+server_ends_before_creation() {
+	local label="the server ends before a session is created" next
+	for next in "" ", and another one is started"; do
+		three_pane_snapshot late saved
+		si_hold creating late before 'tmux *new-session*'
+		start_restore_run late quiet late
+		if held_at creating; then
+			tmuxp kill-server
+			poll_until 10 _server_gone || _ko "setup: the server ends"
+			[ -z "$next" ] || start_server
+			si_go creating
+		fi
+		finish_run late
+		assert_eq "$(session_names)" "${next:+_bootstrap }" "$label$next: no session is left behind"
+		assert_eq "$(cat "$WORK/starts")" "" "$label$next: no program is started"
+		start_again "$label$next"
+	done
 }
 
 restore_setup
 run_cases hook_and_restores late_hook second_while_first_types second_before_first_claims \
-	both_create started_together taken_over closed_during_restore renamed_during_restore server_ends
+	both_create started_together taken_over closed_during_restore renamed_during_restore server_ends \
+	server_ends_before_creation
 restore_teardown
 finish

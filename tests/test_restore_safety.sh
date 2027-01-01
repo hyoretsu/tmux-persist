@@ -93,6 +93,45 @@ unknown_foreground() {
 	end_case "$label"
 }
 
+copy_mode_of() { pane_value "$1" '#{pane_in_mode} #{scroll_position} #{copy_cursor_x},#{copy_cursor_y}'; } # pane
+pane_in_copy_mode() {
+	local label how before
+	for how in "before the check" "right before the call" "and stays there"; do
+		label="a restored pane is put into copy mode, $how"
+		two_window_snapshot used
+		si_hold window used before 'tmux *new-window*'
+		[ "$how" = "before the check" ] || hold_typing typing used 1
+		start_restore_run used quiet used
+		if held_at window; then
+			pane="$(live_panes used)"
+			wait_prompt "$pane"
+			[ "$how" != "before the check" ] || tmuxp copy-mode -t "$pane"
+			si_go window
+			[ "$how" = "before the check" ] || { held_at typing && tmuxp copy-mode -t "$pane"; }
+			before="$(copy_mode_of "$pane")"
+			assert_eq "${before%% *}" 1 "setup: copy mode"
+			[ "$how" = "before the check" ] || si_go typing
+			# The first pane has had its turn by then.
+			wait_started used_1
+			poll_until 1 runs used_0
+			assert_started used_0 0 "$label: nothing is typed meanwhile"
+			assert_eq "$(copy_mode_of "$pane")" "$before" "$label: no key reaches copy mode"
+			[ "$how" = "and stays there" ] || tmuxp send-keys -t "$pane" -X cancel
+		fi
+		finish_run used
+		if [ "$how" = "and stays there" ]; then
+			assert_started_once "$label" used_1
+			assert_started used_0 0 "$label: the program is not started"
+			assert_eq "$(copy_mode_of "$pane")" "$before" "$label: copy mode is as it was"
+			assert_says used "prog used_0" "$label: the program is reported"
+		else
+			assert_started_once "$label" used_0 used_1
+			assert_eq "$(run_errors used)" "" "$label: nothing is reported"
+		fi
+		end_case "$label"
+	done
+}
+
 hooks_that_exit() {
 	local label="hooks that run exit" hook
 	two_window_snapshot one
@@ -220,7 +259,7 @@ printed_by_hook() {
 
 restore_setup
 assert_ps_works
-run_cases taken_over_later used_at_removal unknown_foreground hooks_that_exit window_of_the_user \
-	slow_shell_after_interruption swapped_by_hook printed_by_hook
+run_cases taken_over_later used_at_removal unknown_foreground pane_in_copy_mode hooks_that_exit \
+	window_of_the_user slow_shell_after_interruption swapped_by_hook printed_by_hook
 restore_teardown
 finish

@@ -97,7 +97,7 @@ load_plugin() { tmuxp run-shell "$PLUGIN_DIR/persist.tmux"; sleep 0.6; }
 prune() {
 	tmuxp run-shell "bash -c 'CURRENT_DIR=\"$PLUGIN_DIR/scripts\"; \
 		source \"$PLUGIN_DIR/scripts/variables.sh\"; \
-		source \"$PLUGIN_DIR/scripts/helpers.sh\"; prune_all_old_backups'"
+		source \"$PLUGIN_DIR/scripts/helpers.sh\"; read_retention && prune_all_old_backups'"
 	sleep 0.4
 }
 

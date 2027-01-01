@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# A pane whose working directory contains a space (e.g. a home on a volume named
-# "El Gato") must save and restore to the exact same path. The old space-escaping
-# in dump_panes corrupted such paths. (tmux-resurrect#548)
+# A pane whose working directory contains spaces must save and restore to the exact
+# same path. dump_panes used to collapse consecutive spaces. (tmux-resurrect#548)
 
 source "$(dirname "$0")/helpers/test_helpers.sh"
 setup
 
-space_dir="$TEST_PERSIST_DIR/El Gato/work"
+space_dir="$TEST_PERSIST_DIR/El  Gato/my work"
 mkdir -p "$space_dir"
+# tmux reports the path without symlinks (macOS: /var) or doubled slashes (a
+# TMPDIR that ends in "/").
+space_dir="$(cd "$space_dir" && pwd -P)"
 
 # A session whose pane starts in the spaced directory.
 tmuxp new-session -d -s spaced -c "$space_dir"
@@ -19,8 +21,8 @@ save spaced
 layout="$TEST_PERSIST_DIR/restore/layout"
 rm -rf "$TEST_PERSIST_DIR/restore"; mkdir -p "$TEST_PERSIST_DIR/restore"
 tar xzf "$TEST_PERSIST_DIR/spaced_last" -C "$TEST_PERSIST_DIR/restore" 2>/dev/null
-assert_contains     "$(cat "$layout")" "El Gato" "path stored with its space"
-assert_not_contains "$(cat "$layout")" 'El\ Gato' "path not backslash-escaped"
+assert_contains     "$(cat "$layout")" "El  Gato/my work" "path stored with its spaces"
+assert_not_contains "$(cat "$layout")" '\ ' "path not backslash-escaped"
 rm -rf "$TEST_PERSIST_DIR/restore"
 
 # Round-trip: restore lands the pane back in the spaced directory.

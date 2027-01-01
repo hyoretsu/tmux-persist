@@ -54,9 +54,9 @@ set_save_on_exit_hooks() {
 		# to target, so "all" is the only reliable choice here.
 		local save_command="run-shell \"$CURRENT_DIR/scripts/save.sh quiet all\""
 		# Replace (not append) so re-sourcing the config does not stack duplicate
-		# hooks. '2>/dev/null' keeps older tmux versions (without these hooks) quiet.
+		# hooks.
 		for hook in client-detached session-closed; do
-			tmux set-hook -g "$hook" "$save_command" 2>/dev/null
+			tmux set-hook -g "$hook" "$save_command"
 		done
 	else
 		# Disabled: remove our hooks so toggling off actually takes effect.
@@ -123,14 +123,16 @@ warn_legacy_options() {
 
 main() {
 	warn_legacy_options
+	# On an unsupported tmux too: the keys then show why nothing is saved or restored.
 	set_save_bindings
 	set_restore_bindings
+	"$CURRENT_DIR/scripts/check_tmux_version.sh" "$SUPPORTED_VERSION" || return 0
 	set_default_strategies
 	set_script_path_options
 	set_save_on_exit_hooks
 	set_auto_restore_hook
 	migrate_legacy_snapshots
-	prune_all_old_backups
+	read_retention && prune_all_old_backups
 	restore_existing_sessions_once
 	return 0
 }

@@ -14,10 +14,9 @@ no configuration needed.
 
 ## Caveats
 
-- Boot-time restore doesn't restore which pane/window had focus - that
-  needs a real attached client, which doesn't exist yet at that point.
-  Every session, window and pane still comes back; you just land on each
-  window's default pane. See
+- Boot-time restore brings every session, window and pane back right away,
+  but which pane/window had focus only once a client attaches, because that
+  needs a real attached client. See
   [restoring a previously saved environment](restoring_previously_saved_environment.md).
 - continuum's periodic save only runs while a client is attached and the
   status line is actually rendering - it can't cover a stretch where

@@ -1,7 +1,10 @@
 # Changelog
 
-### v5.1.3, 2026-06-22
+### v5.1.3, 2026-12-31
 
+- tmux 3.2 or later is now required. On an older tmux nothing is saved or restored,
+  and the save and restore keys show a message that says so. Snapshots made under
+  older tmux versions still restore.
 - Sessions with no explicit name can now be skipped on save, opt-in, to avoid
   littering the persist dir with `8_last`-style snapshots for tmux's own
   auto-numbered throwaway sessions (`set -g @persist-save-unnamed 'off'`).
@@ -9,14 +12,59 @@
   tmux auto-assigned it (a deliberately-named ticket number, port, or year
   looks the same), so nothing is ever silently dropped out of the box.
   Detection compares the name against the session's own internal id (tmux's
-  actual auto-naming formula), and any skip is announced with a one-time
-  message rather than happening silently.
+  actual auto-naming formula), and a manual save names the sessions it skips.
 - Fixes agent CLI session restore for absolute-path launches. When a PATH
   wrapper `exec`s the real binary (e.g. `/usr/bin/claude` →
   `/opt/claude-code/bin/claude`), the save strategy records the absolute path;
   restore matching and strategy lookup now fall back to the executable's
   basename, so `claude` (and the other agents) is relaunched and resumed
   instead of left as a bare shell. Bare launches are unaffected.
+- Security: with auto-restore on (the default), a session's name could run as a
+  shell command when the session was created or restored. Names are now only ever
+  treated as data, and sessions named `all` or `quiet`, or with spaces in the
+  name, are auto-restored correctly. Sessions whose name starts with `$` are no
+  longer auto-restored. Reload your tmux config or restart tmux after updating: a
+  running server keeps the old hook until then.
+- Snapshots are now readable only by you, whatever your umask is. Snapshots
+  written by older versions become private on the next save or plugin load. The
+  persist dir itself is set to `0700` when the plugin creates it or it is the
+  default one; an existing folder set with `@persist-dir` keeps its permissions.
+- An interrupted save no longer replaces a session's good snapshot. When the tmux
+  server shuts down (or the session closes) while a session is being saved, the
+  incomplete save is dropped and the previous snapshot stays, however old it is.
+  Old snapshots are also kept if tmux can't be asked for the retention settings,
+  and by a save that saved nothing. Restore skips a missing or 0-byte snapshot
+  instead of failing, which could close an auto-restored session immediately.
+- A manual save that could not save a session now names it instead of showing
+  "Tmux environment saved!". That includes a snapshot that could not be written
+  completely and a `post-save-layout` hook that calls `exit`.
+- Sessions whose name starts with `-` can now be restored. Before, their
+  snapshots were written but never found again.
+- Sessions named with a number that is also a window of the current session are now
+  saved with their own panes.
+- Added `scripts/restore.sh all`, which restores every saved session in one pass,
+  e.g. after losing the whole tmux server. A session that comes back with panes
+  missing, because the old server was still shutting down, is retried; sessions
+  that still don't match their snapshot are reported. See
+  [restoring everything at once](docs/restoring_previously_saved_environment.md).
+- `restore.sh all` also restores which session, window and pane had focus. Without
+  an attached client that happens once, as soon as one attaches.
+- [tmux-continuum](docs/continuum_compat.md) now works with no configuration: its
+  periodic save saves every session, and its boot-time restore restores every
+  saved session. For this the plugin sets `@resurrect-save-script-path` and
+  `@resurrect-restore-script-path`, replacing any values they had.
+- Sessions with a `/` in their name can now be saved and restored. Before, no
+  snapshot was written for them.
+- Restored zsh panes are now login shells, like bash ones, so `~/.zprofile` and
+  `~/.zlogin` are sourced. The session's own `default-shell` is used when it has
+  one: a session set to another shell (e.g. dash) while the global one was bash
+  used to close on restore.
+- Pane working directories with consecutive spaces in their path are now restored
+  correctly.
+- Restore skips snapshot lines that have no session name (possible with old tmux
+  versions) instead of printing errors; the valid sessions still restore.
+- Removed personal AI coding tool settings (`.claude/`, `.codex/`, `.copilot/`)
+  and skill libraries (`.agents/`) from the repository. The plugin never used them.
 
 ### v5.1.2, 2026-06-22
 

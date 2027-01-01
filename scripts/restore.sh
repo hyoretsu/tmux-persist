@@ -97,6 +97,7 @@ LOST=""               # why this restore must leave the session alone from now o
 IDLE=""               # saved programs whose place has only a shell from before
 REFUSED=""            # saved programs that can't be typed safely
 NOT_TYPED=""          # saved programs whose new pane showed no waiting shell
+TOO_LONG=""           # saved programs that are too long for the shell in their new pane
 TEXT_LOST=""          # "true" if a pane was created without its saved text
 SAVED_NAME=""         # its name in the snapshot
 LAYOUT=""             # file with the prepared layout, see load_snapshot
@@ -104,7 +105,7 @@ LAYOUT=""             # file with the prepared layout, see load_snapshot
 reset_session() {
 	STATE="" OWN_STATE="" INTERRUPTED="" CREATED_SESSION="" OLD_PANE="" REPLACED=""
 	EXISTING="" CREATED_PANES="" OWN_WINDOWS="" MISSING=0 WAITED_MS=0
-	LOST="" IDLE="" REFUSED="" NOT_TYPED="" TEXT_LOST=""
+	LOST="" IDLE="" REFUSED="" NOT_TYPED="" TOO_LONG="" TEXT_LOST=""
 }
 
 show_output() {
@@ -621,11 +622,11 @@ shows_idle_shell() { # pane deadline
 }
 
 # Types the saved programs into the panes that this restore created. Sets NOT_TYPED to
-# those whose pane shows no waiting shell, REFUSED to those that can't be typed safely, and
+# those whose pane shows no waiting shell, TOO_LONG to those that its shell can't read, REFUSED to those that can't be typed safely, and
 # IDLE to those of other panes that only show a shell.
 restore_programs() {
 	local _ window index dir command pane i deadline=$((SECONDS + 10))
-	local -a commands=() windows=() indexes=() dirs=()
+	local -a commands=() long=() windows=() indexes=() dirs=()
 	restore_pane_processes_enabled || return
 	while IFS="$f" read -r _ window index _ _ _ dir command; do
 		[ -n "$command" ] && pane_at "$window.$index" "$CREATED_PANES" >/dev/null || continue
@@ -637,7 +638,8 @@ restore_programs() {
 			owns_session || return
 			restore_pane_process "${commands[$i]}" "$RESTORE_SESSION" "${windows[$i]}" "${indexes[$i]}" "${dirs[$i]}" 2>/dev/null
 			case $? in
-				1) continue ;;
+				1) long[$i]=""; continue ;;
+				4) long[$i]="true"; continue ;;
 				2) REFUSED+="${REFUSED:+, }${commands[$i]}" ;;
 			esac
 			unset "commands[$i]"
@@ -645,8 +647,12 @@ restore_programs() {
 		[ "${#commands[@]}" -gt 0 ] && [ "$SECONDS" -lt "$deadline" ] || break
 		sleep 0.1
 	done
-	for command in "${commands[@]}"; do
-		NOT_TYPED+="${NOT_TYPED:+, }$command"
+	for i in "${!commands[@]}"; do
+		if [ -n "${long[$i]}" ]; then
+			TOO_LONG+="${TOO_LONG:+, }${commands[$i]}"
+		else
+			NOT_TYPED+="${NOT_TYPED:+, }${commands[$i]}"
+		fi
 	done
 
 	# After an interruption, a shell may still be starting. All panes share the time.
@@ -892,6 +898,8 @@ finish_session() {
 			report "'$name' is unfinished: a saved text could not be prepared. Is the disk full?"
 		[ -z "$NOT_TYPED" ] ||
 			report "'$name': not started, because no shell was seen waiting in the pane: $NOT_TYPED"
+		[ -z "$TOO_LONG" ] ||
+			report "'$name': not started, because it is too long for the shell in the pane, which has no line editor: $TOO_LONG"
 		[ -z "$REFUSED" ] || report "'$name': not started, because it can't be typed safely: $REFUSED"
 	fi
 	remove_work_folder

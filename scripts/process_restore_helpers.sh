@@ -19,6 +19,7 @@ pane_at() { # window.pane list
 #   1  not now: the pane is in use, or its shell is not ready yet
 #   2  the command can't be typed safely
 #   3  the pane is gone
+#   4  not now: the command is too long for the shell as it is now
 restore_pane_process() { # command session window pane dir
 	local text
 	process_should_be_restored "$1" || return 0
@@ -96,12 +97,13 @@ command_to_type() { # command dir
 
 # True if the pane shows its shell, ready for a command. A program that the shell runs in
 # the background does not matter, because some prompts keep one.
-# Sets PANE_SHELL to what runs. Returns 3 if the pane is gone.
+# Sets PANE_SHELL to what runs, and PANE_TERMINAL. Returns 3 if the pane is gone.
 PANE_SHELL=""
-_shell_is_ready() { # pane text
-	local id terminal pid mode default_shell default_command foreground
+PANE_TERMINAL=""
+_shell_is_ready() { # pane
+	local id pid mode default_shell default_command foreground
 	{
-		read -r id terminal pid mode
+		read -r id PANE_TERMINAL pid mode
 		IFS= read -r PANE_SHELL
 		IFS= read -r default_shell
 		IFS= read -r default_command
@@ -114,8 +116,7 @@ _shell_is_ready() { # pane text
 	# The default-command can name a shell that is not on the list.
 	is_shell "$PANE_SHELL" "$default_shell" ||
 		{ [ -n "$PANE_SHELL" ] && [[ " ${TMUX_DEFAULT_COMMAND//\// } " == *" $PANE_SHELL "* ]]; } || return 1
-	! _is_long "$2" || ! _takes_short_lines "$terminal" || return 1
-	runs_nothing_else "$terminal" "$pid" "$default_command"
+	runs_nothing_else "$PANE_TERMINAL" "$pid" "$default_command"
 	[ $? -eq 1 ] || return 0
 	foreground="$(ps -o tpgid= -p "$pid" 2>/dev/null | tr -d ' ')"
 	if [ -n "$foreground" ]; then
@@ -126,15 +127,16 @@ _shell_is_ready() { # pane text
 	fi
 }
 
-_is_long() { # text
-	local LC_ALL=C
-	[ "${#1}" -ge 1000 ]
+# As long as no line editor runs, the terminal drops the rest of a line that is longer
+# than this. Some shells have none, and the others start it late.
+_has_long_line() { # text
+	local limit=1023
+	[ "$(uname)" != "Linux" ] || limit=4095
+	printf '%s\n' "$1" | tr '\r' '\n' | LC_ALL=C awk -v limit="$limit" 'length($0) > limit { found = 1 } END { exit !found }'
 }
 
-# True as long as no line editor runs, e.g. because the shell still starts. The terminal
-# then drops the rest of a long line, on macOS after 1024 bytes.
-_takes_short_lines() { # terminal
-	[[ "$(stty -a < "$1")" =~ (^|[[:space:]])icanon ]]
+_has_line_editor() { # terminal
+	[[ ! "$(stty -a < "$1")" =~ (^|[[:space:]])icanon ]]
 }
 
 # Types a command into a pane that this restore created. The user can have started to use
@@ -142,12 +144,14 @@ _takes_short_lines() { # terminal
 # same call.
 # The text goes through a buffer, because send-keys types into every pane of a window with
 # synchronize-panes. It is there only during that one call, so it never stays behind.
-# Returns 1 if the pane is in use or not ready yet, 3 if it is gone.
+# Returns 1, 3 and 4 like restore_pane_process.
 _type_command() { # pane text
-	local unused raw="" buffer="persist-$$"
+	local unused long="" raw="" buffer="persist-$$"
 	# Newer versions change control characters without "-S".
 	[[ "$(tmux list-commands paste-buffer 2>/dev/null)" != *"S]"* ]] || raw="-S"
-	_shell_is_ready "$1" "$2" || return
+	! _has_long_line "$2" || long="true"
+	_shell_is_ready "$1" || return
+	[ -z "$long" ] || _has_line_editor "$PANE_TERMINAL" || return 4
 	unused="#{&&:#{==:#{pane_id} #{pane_in_mode} #{?pane_dead,1,0},$1 0 0},#{==:#{pane_current_command},$PANE_SHELL}}"
 	[ "$(printf '%s\r' "$2" | on_server load-buffer -b "$buffer" - "$THEN" if-shell -F -t "$1" "$unused" \
 		"$(tmux_command paste-buffer -d -r $raw -b "$buffer" -t "$1" "$THEN" display-message -p typed)" \

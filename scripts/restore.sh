@@ -391,8 +391,8 @@ set_text() { # text target format command...
 		"$@" "$(escape_argument "$(printf '%s\n' "$text" | LC_ALL=C sed 's/\\\(.\)/\1/g')")"
 }
 
-# Creates a session with its state and exactly the name $RESTORE_SESSION. That is one call,
-# so the session's hook finds the state. tmux expands a new name as a format, so the name
+# Creates a session with its state and exactly the name $RESTORE_SESSION, and marks its pane.
+# That is one call, so the session's hook finds the state. tmux expands a new name as a format, so the name
 # is read from an option. Sets TARGET, and NEW_WINDOW (its number and id) and NEW_PANE to
 # what is in it. Returns
 #   1  tmux could not create it
@@ -403,8 +403,10 @@ NEW_PANE=""
 NEW_WINDOW=""
 create_session() { # new-session argument...
 	local name="$RESTORE_SESSION" temporary="persist-restore-$$" option="@persist-name-$$" made id now
+	local -a mark=("$THEN" set-option -p -t "$temporary:" @persist-pane restored)
+	[ "$1" != -t ] || mark=()   # the pane is one of the original
 	new_own_state
-	made="$(on_server new-session -d -P -F "#{session_id} #{pane_id} #{window_index} #{window_id}" -s "$temporary" "$@" \
+	made="$(on_server new-session -d -P -F "#{session_id} #{pane_id} #{window_index} #{window_id}" -s "$temporary" "$@" "${mark[@]}" \
 		"$THEN" set-option -t "$temporary:" @persist-session "$OWN_STATE" \
 		"$THEN" set-option -t "$temporary:" -- "$option" "$name" \
 		"$THEN" rename-session -t "$temporary:" "#{$option}" 2>/dev/null)"
@@ -435,7 +437,8 @@ created_session_name() { # id
 	printf '%s\n' "${names%%$'\n'*}"
 }
 
-# Creates one saved pane, in the session if it is live, or else with it.
+# Creates one saved pane, in the session if it is live, or else with it. The same call marks
+# it, so that no later restore replaces it.
 create_pane() { # window pane title dir
 	local window="$1" place="$1.$2" title="$3" dir="$4" shown="" text_lost="" own found status
 	local -a arguments
@@ -466,17 +469,18 @@ create_pane() { # window pane title dir
 	else
 		# In the order of the file, so a pane goes behind the last one of its window.
 		own="$(pane_at "$window" "$OWN_WINDOWS")"
-		found="$(tmux list-panes -s -t "$TARGET" -F "#{window_index} #{window_id} #{pane_id}" 2>/dev/null |
-			awk -v window="$window" -v own="$own" 'own == "" ? $1 == window : $2 == own { found = $2 " " $3 } END { print found }')"
+		found="$(tmux list-panes -s -t "$TARGET" -F "#{window_index} #{window_id} #{pane_index} #{pane_id}" 2>/dev/null |
+			awk -v window="$window" -v own="$own" 'own == "" ? $1 == window : $2 == own { found = $2 " " $3 " " $4 } END { print found }')"
 		if [ -n "$found" ]; then
-			split_pane "${found#* }" "${arguments[@]}" || {
+			split_pane $found "${arguments[@]}" || {
 				# Make room, but never in a window that was there before.
 				[ -n "$own" ] &&
 					on_server select-layout -t "$own" tiled >/dev/null 2>&1 &&
-					split_pane "${found#* }" "${arguments[@]}"
+					split_pane $found "${arguments[@]}"
 			}
 		else
-			read -r NEW_PANE own <<< "$(on_server new-window -d -P -F "#{pane_id} #{window_id}" -t "$TARGET$window" "${arguments[@]}" 2>/dev/null)"
+			read -r NEW_PANE own <<< "$(on_server new-window -d -P -F "#{pane_id} #{window_id}" -t "$TARGET$window" "${arguments[@]}" \
+				"$THEN" set-option -p -t "$TARGET$window" @persist-pane restored 2>/dev/null)"
 			[ -z "$NEW_PANE" ] || OWN_WINDOWS="$d$window $own$OWN_WINDOWS"
 		fi
 		[ -n "$NEW_PANE" ]
@@ -485,8 +489,6 @@ create_pane() { # window pane title dir
 	if [ "$status" -eq 0 ]; then
 		CREATED_PANES="$d$place $NEW_PANE$CREATED_PANES"
 		[ -z "$text_lost" ] || TEXT_LOST="true"
-		# A later restore must not replace it.
-		on_server set-option -p -t "$NEW_PANE" @persist-pane restored 2>/dev/null
 		set_text "$title" "$NEW_PANE" "#{pane_title}" on_server select-pane -t "$NEW_PANE" -T 2>/dev/null
 	elif [ -n "$shown" ]; then
 		rm -f "$shown"
@@ -494,12 +496,17 @@ create_pane() { # window pane title dir
 	return "$status"
 }
 
-# A zoomed window stays zoomed. tmux looks at that itself, as the user can change it.
-split_pane() { # pane split-window argument...
-	local pane="$1"; shift
+# Splits the last pane of a window. The new one comes right after it, which gives its number
+# for the mark. A zoomed window stays zoomed. tmux checks both itself, as the user can change
+# them.
+split_pane() { # window-id pane-number pane-id split-window-argument...
+	local window="$TARGET$1" number="$2" pane="$3"; shift 3
 	local -a split=(split-window -d -P -F "#{pane_id}" -t "$pane")
-	NEW_PANE="$(on_server if-shell -F -t "$pane" "#{window_zoomed_flag}" \
-		"$(tmux_command "${split[@]}" -Z "$@")" "$(tmux_command "${split[@]}" "$@")" 2>/dev/null)"
+	local -a mark=("$THEN" set-option -p -t "$window.$((number + 1))" @persist-pane restored)
+	NEW_PANE="$(on_server if-shell -F -t "$window.$number" "#{==:#{pane_id},$pane}" \
+		"$(tmux_command if-shell -F -t "$pane" "#{window_zoomed_flag}" \
+			"$(tmux_command "${split[@]}" -Z "$@" "${mark[@]}")" \
+			"$(tmux_command "${split[@]}" "$@" "${mark[@]}")")" 2>/dev/null)"
 	[ -n "$NEW_PANE" ]
 }
 

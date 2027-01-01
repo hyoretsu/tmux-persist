@@ -592,8 +592,8 @@ main() {
 			else
 				display_message "Tmux environment saved!${SKIPPED:+ Skipped unnamed: $SKIPPED}"
 			fi
-		elif [ -n "$NOT_SAVED" ]; then
-			echo "tmux-persist: not saved: $NOT_SAVED" >&2
+		elif [ -n "$MISSING$NOT_SAVED" ]; then
+			echo "tmux-persist: ${MISSING:-not saved: $NOT_SAVED}" >&2
 		fi
 	fi
 	return 0   # also if nobody saw the message, or run-shell shows "returned 1"

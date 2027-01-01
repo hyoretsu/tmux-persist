@@ -104,134 +104,87 @@ capture_pane_contents_option_on() {
 	[ "$option" == "on" ]
 }
 
+# For awk: a line as it looks on screen, without the spaces at its end.
+_AWK_VISIBLE='
+	function visible(s) {
+		gsub(/\033\[[0-9;?]*[ -\/]*[@-~]/, "", s)        # CSI escapes (colors, cursor moves)
+		gsub(/\033\][^\007\033]*(\007|\033\\)/, "", s)   # OSC escapes (titles, links)
+		gsub(/[ \t]+$/, "", s)
+		return s
+	}
+'
+
 # Strips trailing lines that are only escape sequences and/or whitespace (e.g.
 # the blank prompt redraw left after exiting a shell with Ctrl-d). Lines that are
 # kept keep their escapes; interior blank lines are preserved.
 strip_trailing_blank_lines() {
-	awk -v esc="$(printf '\033')" '
-		function visible(s) {
-			gsub(esc "\\[[0-9;?]*[ -/]*[@-~]", "", s)   # CSI escapes (colors, cursor moves)
-			gsub(esc "\\][^\007]*\007", "", s)           # OSC escapes (e.g. window titles)
-			gsub(/[ \t]+$/, "", s)
-			return s
-		}
+	LC_ALL=C awk "$_AWK_VISIBLE"'
 		{ lines[NR] = $0; if (visible($0) != "") last = NR }
 		END { for (i = 1; i <= last; i++) print lines[i] }
 	'
 }
 
-# Like strip_trailing_blank_lines, but also drops the trailing idle shell prompt.
-# A restored pane runs "cat <file>; exec <shell>": the shell redraws its own
-# prompt, so any prompt left in the captured file shows up as a duplicate above
-# the live one. Worse, the saved prompts arrive on restore as the *output* of that
-# cat - so the next capture re-saves them as scrollback and they pile up into a
-# tall stack of identical empty prompts that never goes away (a multi-line prompt
-# like starship's box just looked like a growing run of blank lines).
+# Like strip_trailing_blank_lines, but also drops the prompt at the end: a restored shell
+# draws its own, so saved ones would pile up. For text that ends with the line of the
+# cursor in a shell. With "closing", a shell is exiting and has left that line.
 #
-# Lines are compared by their letters only (see key()): nothing about a specific
-# prompt theme is hardcoded - box-drawing glyphs, the prompt symbol, padding and
-# the clock are all disregarded, so this works for any prompt, not just starship.
+# Only the line of the cursor is known to be a prompt. A line above it can be output,
+# also if it looks like a prompt or repeats one. So every save ends with an invisible
+# mark, a concealed space, that is still there after a restore. The lines between the
+# last mark and the cursor are what a new shell drew, and go, if
+#   - the same lines are right above the mark, and
+#   - nothing was run since: no line has a word of the line of the cursor (like "$"),
+#     and the line above the cursor is there only once.
 #
-# Phase A takes the bottom prompt block as a template and peels off every copy of
-# it stacked above:
-#   * the block height H is the trailing run of non-blank lines when that run is
-#     blank-bounded and no taller than a prompt (MAXH); else the shortest period
-#     (1..MAXP) the run repeats with (an already-stacked capture); else 1.
-#   * the template is the letter-key of each of those H lines.
-#   then drop trailing blocks (skipping blank separators) whose keys match the
-#   template, walking up until a block doesn't match. An empty prompt has an empty
-#   input-line key; a prompt carrying a no-output command (e.g. "touch a.txt")
-#   keeps that command in its key, so it differs and is never erased.
-# Phase B then collapses any multi-line prompt stack newly exposed underneath -
-# a run that is fully periodic with period >=2 and at least two repeats. This is
-# what heals a stack left under a bash "exit" line after a Ctrl-d/EOF, where the
-# extra line keeps phase A's template from matching the stack directly.
-# Requiring a multi-line repeat (>=2 distinct keys) keeps output safe: a numbered
-# list ("out-1", "out-2", ...) has one repeating key and so is never collapsed.
-# Call this when the pane's trailing content is a prompt (see pane_prompt_at_bottom).
-strip_trailing_prompt() {
-	awk -v esc="$(printf '\033')" -v MAXP=6 -v MAXH=4 '
-		function visible(s) {
-			gsub(esc "\\[[0-9;?]*[ -/]*[@-~]", "", s)
-			gsub(esc "\\][^\007]*\007", "", s)
-			gsub(/[ \t]+$/, "", s)
-			return s
+# A closing shell may have added "exit" or "logout". Its prompt could be output as well,
+# so it goes only if an earlier line has it with a command behind it, or if the shell
+# was closed at the same one right above the last mark.
+#
+# LC_ALL=C, because in UTF-8 awk on macOS takes different glyphs for equal.
+strip_trailing_prompt() { # [closing]
+	LC_ALL=C awk -v closing="$1" "$_AWK_VISIBLE"'
+		function same_numbers(s) { gsub(/[0-9]+/, "0", s); return s }
+		# Without what changes in a prompt by itself: a clock, and the filling around it.
+		function key(s) { gsub(/[ \t.]|·|─/, "", s); return same_numbers(s) }
+		# The left side of a prompt where a shell was closed.
+		function left(s) { sub(/  .*/, "", s); sub(/ (exit|logout)$/, "", s); return same_numbers(s) }
+		function closed_at(i) { return i - (text[i] == "exit" || text[i] == "logout") }
+		function was_prompt(i,  p, j) {
+			p = left(text[i])
+			if (p == "") return 0
+			if (above[i] && left(text[closed_at(above[i])]) == p) return 1
+			for (j = 1; j < i; j++) if (index(same_numbers(text[j]), p " ") == 1) return 1
+			return 0
 		}
-		# Per-line key: the letters only. Box-drawing, the prompt glyph, spaces and
-		# the clock are dropped, so two empty prompts compare equal despite a varying
-		# clock or a flaky right border - but a prompt with a typed command (whose
-		# output was empty, e.g. "touch a.txt") keeps that command in its key and so
-		# is NOT mistaken for an empty prompt to be peeled.
-		function key(s,  v) { v = visible(s); gsub(/[^a-zA-Z]/, "", v); return v }
-		{ lines[NR] = $0; kk[NR] = key($0); if (visible($0) != "") last = NR }
+		# True if the lines from i to the cursor are only what a new shell drew.
+		function redrawn(i,  n, j, w, words) {
+			n = cursor - i
+			if (i <= n) return 0
+			words = split(text[cursor], word, " ")
+			for (j = i; j < cursor; j++) {
+				if (key(text[j]) != key(text[j - n])) return 0
+				if (j < cursor - 1 && key(text[j]) == key(text[cursor - 1])) return 0
+				for (w = 1; w <= words; w++) if (index(text[j], word[w])) return 0
+			}
+			return 1
+		}
+		# Lines with text are counted by n. above[n]: how many are above the last mark.
+		{
+			lines[NR] = $0
+			seen = visible($0)
+			if (seen != "") { text[++n] = seen; row[n] = NR; above[n] = mark }
+			else if ($0 ~ /\033\[(0;)?8m/) mark = n
+		}
 		END {
-			if (last < 1) exit                              # nothing but blanks
-
-			# trailing run of non-blank lines, and whether a blank line bounds it.
-			run0 = last
-			while (run0 > 1 && visible(lines[run0 - 1]) != "") run0--
-			runlen = last - run0 + 1
-
-			# height H of the bottom prompt block.
-			period = 0
-			for (h = 1; h <= MAXP && h < runlen; h++) {
-				ok = 1
-				for (k = 0; k < h; k++) {
-					a = last - k; b = last - h - k
-					if (b < run0 || kk[a] != kk[b]) { ok = 0; break }
-				}
-				if (ok) { period = h; break }
-			}
-			if (run0 > 1 && runlen <= MAXH) H = runlen       # blank-bounded single prompt
-			else if (period > 0) H = period                  # already-stacked capture
-			else H = 1                                       # lone/one-line prompt
-
-			# template = letter-key of each line of the bottom block.
-			for (i = 0; i < H; i++) tmpl[i] = kk[last - i]
-
-			# Phase A: peel every trailing block whose letter-keys match the template.
-			while (1) {
-				while (last >= 1 && visible(lines[last]) == "") last--   # skip blank separators
-				if (last < H) break
-				m = 1
-				for (i = 0; i < H; i++) if (kk[last - i] != tmpl[i]) { m = 0; break }
-				if (!m) break
-				last -= H
-			}
-
-			# Phase B: collapse any multi-line prompt stack now exposed (fully
-			# periodic, period >=2, at least two repeats).
-			while (1) {
-				while (last >= 1 && visible(lines[last]) == "") last--
-				if (last < 1) break
-				r0 = last
-				while (r0 > 1 && visible(lines[r0 - 1]) != "") r0--
-				rl = last - r0 + 1
-				p = 0
-				for (h = 2; h <= MAXP && h * 2 <= rl; h++) {
-					ok = 1
-					for (k = 0; k < rl - h; k++) {
-						if (kk[last - k] != kk[last - h - k]) { ok = 0; break }
-					}
-					# require >=2 distinct keys in one period, so a run of same-prefix
-					# output ("out-1", "out-2", ...) is not mistaken for a stack; a real
-					# multi-line prompt varies (e.g. box top "system" vs empty input).
-					if (ok) {
-						delete seen; distinct = 0
-						for (k = 0; k < h; k++) if (!(kk[last - k] in seen)) { seen[kk[last - k]] = 1; distinct++ }
-						if (distinct < 2) ok = 0
-					}
-					if (ok) { p = h; break }
-				}
-				if (p == 0) break
-				last = r0 - 1
-			}
-
-			for (j = 1; j <= last; j++) print lines[j]
-			# If real content survived, leave one blank line after it so the prompt
-			# the restored shell redraws sits below a gap instead of jammed against
-			# the last line of output.
-			if (last >= 1) print ""
+			if (!n) exit
+			cursor = closing ? closed_at(n) : n
+			if (closing && !was_prompt(cursor)) last = n
+			else if (above[cursor] && redrawn(above[cursor] + 1)) last = above[cursor]
+			else last = cursor - 1
+			if (!last) exit
+			for (i = 1; i <= row[last]; i++) print lines[i]
+			# The mark, which also keeps the new prompt apart from the text.
+			print "\033[0;8m \033[0m"
 		}
 	'
 }

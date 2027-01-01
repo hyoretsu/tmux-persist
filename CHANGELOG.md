@@ -68,6 +68,11 @@
   `@persist-delete-backup-after`.
 - With `@persist-max-snapshots` set, snapshots less than an hour old are kept until a
   later save, so there can be more than the limit for a while.
+- A save no longer deletes output together with the prompt, such as the lines of `seq 3`,
+  or the last line of a program that is still running. Only the line of the cursor goes,
+  and the upper lines of a longer prompt once a restore has shown that they are part of
+  it. One copy of those lines can stay for each restore after which you ran something.
+  Prompts that piled up before 5.1.0 no longer disappear, but don't get more.
 - If the latest snapshot is missing or damaged, saving recovers from it. A
   `<session>_last` link that names a missing file is pointed at the newest complete
   snapshot, and a damaged snapshot no longer makes the next save skip the session as

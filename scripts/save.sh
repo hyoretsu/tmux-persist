@@ -155,7 +155,11 @@ pane_full_command() {
 	local pane_pid="$1" strategy_locale="$2"
 	local strategy_file="$(_save_command_strategy_file)"
 	# execute strategy script to get pane full command
-	env ${strategy_locale:+"LC_ALL=$strategy_locale"} "$strategy_file" "$pane_pid"
+	if [ -n "$strategy_locale" ]; then
+		LC_ALL="$strategy_locale" "$strategy_file" "$pane_pid"
+	else
+		"$strategy_file" "$pane_pid"
+	fi
 }
 
 number_nonempty_lines_on_screen() {

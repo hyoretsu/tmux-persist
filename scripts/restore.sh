@@ -742,6 +742,11 @@ restore_session() { # [session with the snapshot] [original]
 		elif [ -z "$TARGET" ]; then
 			restore_member "$file"
 			return 0
+		elif [ "$RESTORE_ALL" != "true" ] && [ "$RESTORE_AUTOMATIC" != "true" ]; then
+			report "'$RESTORE_SESSION' was not restored: its snapshot is of a group member, without windows of its own. Close the session first, and restore it by name"
+			remove_work_folder
+			handled
+			return 0
 		fi
 	fi
 	# The snapshot decides what a new session is called.

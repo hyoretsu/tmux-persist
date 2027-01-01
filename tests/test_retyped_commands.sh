@@ -41,17 +41,38 @@ pwned()    { \grep -qx "$1" "$PWNED_LOG"; }
 recorded() { cat "$BIN_DIR/args.$1" 2>/dev/null; }
 words()    { printf '%s\n' "$@"; }
 
-# --- what is typed, without a tmux server ---
+# --- what is typed, byte by byte ---
 
-# Prints what restore types for a saved command line. Runs in a subshell, as the
-# stand-ins below would break the rest of the tests.
-typed() ( # command [@persist-processes] [dir]
-	CURRENT_DIR="$PLUGIN_DIR/scripts"
-	source "$CURRENT_DIR/variables.sh"
-	processes="${2:-persist-view mosh-client irb}"
-	remove_first_char() { echo "$1" | cut -c2-; }
-	is_pane_registered_as_existing() { false; }
-	pane_exists() { true; }
+# The pane that gets every command records what arrives in it. Its program is the
+# session's default-shell, so that it counts as an idle shell.
+stop_here() { _ko "setup: $1"; teardown; finish; exit 1; }
+setup
+RECORD="$BIN_DIR/record"
+: > "$RECORD"
+CAT="$(type -P cat)"
+typist="$(tmuxp new-session -d -P -F '#{session_id}' -s typist /bin/sh -c "stty raw -echo && : > '$BIN_DIR/recording' && exec '$CAT' >> '$RECORD'")"
+tmuxp set-option -t "$typist:" default-shell "$CAT"
+tmuxp set-option -t "$typist:" @persist-session "restoring-$$-1"
+RECORDER="$(tmuxp list-panes -t "$typist:" -F '#{pane_id}')"
+records() { [ -e "$BIN_DIR/recording" ] && [ "$(tmuxp list-panes -t "$typist:" -F '#{pane_current_command}')" = cat ]; }
+poll_until 10 records || _ko "setup: a pane that records"
+tmuxp run-shell "echo \"\$TMUX\" > '$BIN_DIR/TMUX'"
+RECORDER_TMUX="$(cat "$BIN_DIR/TMUX")"
+# Without $TMUX the product would reach the user's own server.
+[[ "$RECORDER_TMUX" == */"$TEST_SOCKET",* ]] || stop_here "no test server (got '$RECORDER_TMUX')"
+
+# restore.sh up to the line that starts it.
+mkdir "$BIN_DIR/product"
+cp -R "$PLUGIN_DIR/scripts" "$PLUGIN_DIR/strategies" "$BIN_DIR/product"
+[ "$(\grep -cx main "$PLUGIN_DIR/scripts/restore.sh")" = 1 ] || stop_here "the line in restore.sh that calls main"
+sed '/^main$/,$d' "$PLUGIN_DIR/scripts/restore.sh" > "$BIN_DIR/product/scripts/restore.sh"
+
+# Lets restore type a saved command line, through the real tmux.
+type_command() ( # command [@persist-processes] [dir]
+	export TMUX="$RECORDER_TMUX"
+	unset TMUX_PANE
+	command="$1" processes="${2:-persist-view mosh-client irb}" dir="${3:-/nonexistent}"
+	source "$BIN_DIR/product/scripts/restore.sh" quiet -- typist
 	get_tmux_option() {
 		case "$1" in
 			@persist-processes) echo "$processes" ;;
@@ -61,23 +82,27 @@ typed() ( # command [@persist-processes] [dir]
 			*) echo "$2" ;;
 		esac
 	}
-	tmux() {
-		[ "$1" = -u ] && shift
-		[ "$1" = send-keys ] || return
-		shift
-		while :; do
-			case "$1" in
-				-t) shift 2 ;;
-				-l) shift ;;
-				--) shift; break ;;
-				*) break ;;
-			esac
-		done
-		[ "$1" = C-m ] || printf '%s\n' "$1"
-	}
-	source "$CURRENT_DIR/process_restore_helpers.sh"
-	restore_pane_process "$1" s 0 0 "${3:-/nonexistent}"
+	TARGET="$typist:" OWN_STATE="restoring-$$-1" CREATED_PANES=$'\t'"0.0 $RECORDER"$'\t'
+	restore_pane_process "$command" typist 0 0 "$dir"
 )
+# Prints what arrived, without the Enter at its end. The mark is sent after it, so
+# everything before the mark has arrived when the mark has.
+MARK="<end of the command>"
+mark_arrived() { LC_ALL=C \grep -qF "$MARK" "$RECORD"; }
+typed() { # the same arguments
+	local arrived
+	: > "$RECORD"
+	type_command "$@" >/dev/null
+	tmuxp send-keys -t "$RECORDER" -l "$MARK"
+	poll_until 10 mark_arrived || { echo "<nothing arrives>"; return; }
+	arrived="$(cat "$RECORD")"
+	arrived="${arrived%"$MARK"}"
+	case "$arrived" in
+		"") ;;
+		*$'\r') printf '%s\n' "${arrived%$'\r'}" ;;
+		*) printf '%s\n' "$arrived<no Enter>" ;;
+	esac
+}
 
 assert_unchanged() { assert_eq "$(typed "$1")" "$1" "typed as it was: $1"; }
 assert_unchanged 'claude --resume 0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0 --model=opus'
@@ -103,6 +128,29 @@ touch "$BIN_DIR/a;pwned dir/Session.vim"
 assert_eq "$(typed 'vim $(pwned x)' '' "$BIN_DIR/a;pwned dir")" 'vim -S' "vim session is found in a hostile directory"
 assert_eq "$(typed 'A=b vim' ':all:')" "'A=b' vim" "a program name is not read as an assignment"
 assert_eq "$(typed 'less =ls ~root a==ls %1')" "less '=ls' '~root' 'a==ls' '%1'" "shell shortcuts are quoted"
+
+# What tmux reads in a command line of its own: quotes, variables, formats, separators.
+hostile=(
+	"it's" "''" "'" '"' 'a"b"' "'\"'" 'a;' ';' 'a\;' ';;' '\' 'a\' '\\' "\\'" '\"' '\n' '\u0041' '\101'
+	'$HOME' '${HOME}' '$(pwned)' '`pwned`' '#{pid}' '#{session_name}' '#(pwned)' '#S' '##' '#[x]' '#' '#,' '#}'
+	'%1' '%%' '%if' '~' '~root' '-l' '--' '-t' '{' '}' '{}' '{a,b}' '}a{' '!!' '&&' '|' 'C-c' 'Enter' '=' '*'
+	$'\303\251' $'\343\201\202;' $'\360\237\230\200\\'
+)
+for text in "${hostile[@]}"; do
+	quoted="$(typed "tail x${text} ${text}" :all:)"
+	set --
+	eval "set -- $quoted"
+	assert_eq "$(words "$@")" "$(words tail "x$text" "$text")" "arrives as it was: $text"
+done
+strategy_text() { # text
+	assert_eq "$(typed x "'x->$1'")" "$1" "inline strategy arrives as it was: $1"
+}
+for text in 'a "b" $HOME ${HOME} ~ #{pid} #(pwned) #S ## %1 {a} \n \\ ;' 'a && b; c' 'a \;' '"' '$HOME' '#{pid}' '~' '-l' '{' 'a;'; do strategy_text "$text"; done
+
+# Two strategies for one program are typed as two lines.
+for text in '  b' '  #comment' '#comment' ' #{pid}' '#{pid} #(pwned)' "  ' #x" ' " #x' ' \' ' $HOME;' '%1' '~' '}'; do
+	assert_eq "$(typed x "$(printf '%q %q' 'x->a' "x->$text")")" "$(words a "$text")" "a second line arrives as it was: $text"
+done
 
 # Control characters are key presses, so the command is not typed at all.
 for char in $'\003' $'\r' $'\033' $'\177'; do
@@ -171,8 +219,9 @@ for claude in claude /opt/claude-code/bin/claude; do
 	done
 done
 
+tmuxp kill-session -t "$typist:"
+
 # --- typed into real shells ---
-setup
 tmuxp set -g @persist-save-on-exit off
 tmuxp set -g @persist-processes 'persist-view Home -l "~run-rails->pwned inline-ok && persist-view inline *"'
 tmuxp set -g @persist-hook-pre-restore-pane-processes "$BIN_DIR/wait-for-prompts \"\$RESTORE_SESSION\""
@@ -211,7 +260,7 @@ write_snapshot() { # session command...
 	ln -sf "$file" "$TEST_PERSIST_DIR/${session}_last"
 }
 
-IDS=(semicolon dollar backtick and pipe redirect quotes bang hash glob accents)
+IDS=(semicolon dollar backtick and pipe redirect quotes bang hash glob accents format)
 ARGS=(
 	'x;pwned semicolon'
 	'$(pwned dollar) ${HOME} $HOME'
@@ -224,6 +273,7 @@ ARGS=(
 	'# a#b #;pwned hash'
 	'* ? [a-z] {a,b} ~ ~root =ls a==ls (x) \n \'
 	$'\303\210;pwned \303\211\343\201\202'
+	'#{pid} #(pwned format) #S ## #[x] %1 %% a\; b;'
 )
 all_recorded() { # shell
 	local id

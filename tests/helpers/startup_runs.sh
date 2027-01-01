@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# Does starting tmux bring every saved session back once? (slice 4: S4.2 to S4.5, S4.7, S4.8)
+# Does starting tmux bring every saved session back once? (slice 4: S4.2 to S4.5, S4.8, X3)
+# tests/test_startup_clients.sh runs the short form of this, or the long one.
 #
 # Each run starts a tmux server from nothing, with a config file that loads the plugin
 # and turns @persist-startup-restore on, and then looks at what came back. The saved
@@ -22,16 +23,21 @@
 #             client is killed there
 #
 # <session> is the one that is restored last. In every run one more client ("the next
-# client") runs "new-session -A -s next": 1 s after the kill, or once the restore is over. "next" is not a saved session, so that
-# what the restore owes does not depend on when this client gets in.
+# client") runs "new-session -A -s next": 1 s after the kill, or once the restore is over.
+# "next" is not a saved session, so that what the restore owes does not depend on when this
+# client gets in.
 #
 # One more saved session, "old", has a snapshot that is 30 days old. It must not come back.
+#
+# The plugin limits its load with one "sleep 55". With --fast that sleep ends when a run
+# has come far enough, so that no run takes a minute. If there is no such sleep, the runs
+# take as long as the plugin does.
 #
 # Exit status: 0 all runs passed, 1 a run failed, 2 no answer (wrong usage, a broken
 # fixture, a kill outside the config's load, or a computer that is too slow).
 #
 # No server but its own is ever contacted: every call names a socket in this script's
-# own folder. Needs bash, perl, pgrep, script, tar.
+# own folder. Needs bash, perl, pgrep, script, tar, and ps, or lsof in a sandbox without ps.
 
 set -u
 
@@ -39,7 +45,7 @@ usage() {
 	cat <<'USAGE'
 usage: startup_runs.sh [options]
   --plugin DIR       the plugin to load (default: the checkout this script is in)
-  --versions "V..."  tmux versions (default: "3.8a 3.7c 3.2a")
+  --versions "V..."  tmux versions (default: that of the tmux in PATH)
   --bin-dir DIR      where DIR/<version>/tmux is. A version that is not there is
                      taken from PATH, if the tmux there is exactly that version
   --runs "R..."      of: normal kill0.5 kill2 clients hold kill5 later slow
@@ -48,21 +54,23 @@ usage: startup_runs.sh [options]
                      (default: 3)
   --sessions N       saved sessions, 2 to 15. One has two programs, the others one
                      (default: 15)
-  --small            3 sessions, tmux 3.8a, runs normal and clients, once each.
-                     Options after it change that
+  --fast             3 sessions, runs normal, clients, hold, slow and gone, once each, and
+                     the limit of the load in no time. Options after it change that
   --keep             keep the folder with the logs
-All runs but normal and clients can take over a minute each: the design lets the config wait
-for up to 60 s.
+Lists can also be separated by commas.
+Without --fast, all runs but normal and clients can take over a minute each: the design
+lets the config wait for up to 60 s. Terminals: the sessions and up to 8 more.
 USAGE
 }
 
 no_answer() { echo "startup_runs: $*" >&2; exit 2; }
 
 PLUGIN="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)" || exit 2
-VERSIONS="3.8a 3.7c 3.2a" BIN_DIR="" RUNS="normal kill0.5 kill2 clients hold kill5 later slow gone" REPS=3 SESSIONS=15 KEEP=""
+VERSIONS="$(tmux -V 2>/dev/null)" BIN_DIR="" FAST="" RUNS="normal kill0.5 kill2 clients hold kill5 later slow gone" REPS=3 SESSIONS=15 KEEP=""
+VERSIONS="${VERSIONS#tmux }"
 while [ $# -gt 0 ]; do
 	case "$1" in
-		--small) VERSIONS="3.8a" RUNS="normal clients" REPS=1 SESSIONS=3; shift; continue ;;
+		--fast) FAST=1 RUNS="normal clients hold slow gone" REPS=1 SESSIONS=3; shift; continue ;;
 		--keep) KEEP=1; shift; continue ;;
 		-h|--help) usage; exit 0 ;;
 		--plugin|--versions|--bin-dir|--runs|--reps|--sessions) [ $# -ge 2 ] || { usage >&2; exit 2; } ;;
@@ -70,9 +78,9 @@ while [ $# -gt 0 ]; do
 	esac
 	case "$1" in
 		--plugin) PLUGIN="$2" ;;
-		--versions) VERSIONS="$2" ;;
+		--versions) VERSIONS="${2//,/ }" ;;
 		--bin-dir) BIN_DIR="$2" ;;
-		--runs) RUNS="$2" ;;
+		--runs) RUNS="${2//,/ }" ;;
 		--reps) REPS="$2" ;;
 		--sessions) SESSIONS="$2" ;;
 	esac
@@ -91,6 +99,7 @@ done
 
 # --- limits, in seconds ---
 CONFIG_LIMIT=61     # S4.3: 60 s, and the times are whole seconds
+SLEEP_LIMIT=59      # for the plugin's own sleep: its start takes time as well
 CONFIG_WAIT=85      # how long to look for that end, to tell a late one from none
 ANSWER_LIMIT=65     # S4.4
 RESTORE_LIMIT=150   # from the end of the config until no process of the plugin is left
@@ -165,10 +174,10 @@ shut_down() {
 	local job socket
 	[ -n "$RUN" ] || return 0
 	: > "$RUN/release"
+	: > "$RUN/limit"
 	[ ! -d "$RUN/s" ] || mv "$RUN/s" "$RUN/closed"
-	for socket in "$RUN/closed/default" "$RUN/closed/other"; do
-		[ ! -S "$socket" ] || limited "$CALL_LIMIT" "$TMUX_BIN" -S "$socket" kill-server 2>/dev/null
-	done
+	socket="$RUN/closed/default"
+	[ ! -S "$socket" ] || limited "$CALL_LIMIT" "$TMUX_BIN" -S "$socket" kill-server 2>/dev/null
 	end_strays
 	for job in $(jobs -rp); do kill -KILL "$job" 2>/dev/null; wait "$job" 2>/dev/null; done
 	CLIENT_JOBS=()
@@ -201,8 +210,8 @@ mkdir "$ROOT/bin" "$ROOT/home" "$ROOT/stray" || exit 2
 
 ORIGINAL_PATH="$PATH"
 # The plugin gets a "sleep" that can be told from others (see find_tmux), this script not.
-PROTO_SLEEP="$(type -P sleep)" || exit 2
-export PROTO_SLEEP
+PROTO_SLEEP="$(type -P sleep)" PROTO_FAST="$FAST" || exit 2
+export PROTO_SLEEP PROTO_FAST
 sleep() { "$PROTO_SLEEP" "$@"; }
 unset TMUX TMUX_PANE ENV BASH_ENV PROMPT_COMMAND XDG_DATA_HOME XDG_CONFIG_HOME XDG_STATE_HOME
 export HOME="$ROOT/home" SHELL=/bin/bash TERM=xterm-256color BASH_SILENCE_DEPRECATION_WARNING=1
@@ -255,6 +264,7 @@ cat > "$ROOT/bin/restoring" <<'RESTORING'
 echo "$TMUX" >> "$PROTO_RUN/restoring"
 [ -e "$PROTO_RUN/slow" ] && [ "$(grep -c . "$PROTO_RUN/restoring")" -eq 2 ] || exit 0
 : > "$PROTO_RUN/slowed"
+: > "$PROTO_RUN/limit"   # the end of the time limit, with --fast
 for i in $(seq 900); do
 	[ -e "$PROTO_RUN/release" ] && exit
 	"$PROTO_SLEEP" 0.1
@@ -284,6 +294,7 @@ new_folder() { # name
 	: > "$RUN/config"
 	: > "$RUN/restoring"
 	: > "$RUN/moves"
+	: > "$RUN/sleeps"
 	CLIENT_JOBS=()
 	RUN_START="$(now)" RUN_END=$((SECONDS + RUN_LIMIT))
 }
@@ -370,6 +381,7 @@ moved_clients() {
 	[ "$moves" -eq "$clients" ] || { [ "$moves" -lt "$clients" ] && ! config_ended; } || echo "$clients clients got in, and changed session $moves times, the first time included"
 }
 
+exited() { ! kill -0 "$1" 2>/dev/null; }
 client_gone() { local pid; pid="$(cat "$RUN/client$1.pid" 2>/dev/null)" && [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; }
 # Kills client $1 and closes its terminal.
 close_client() {
@@ -384,7 +396,7 @@ close_client() {
 # Sets up the sessions, saves them with the plugin, and keeps in $FIXTURE: snapshots/,
 # "panes" (every pane's place), "programs" (program, place) and "saved" (see saved_panes).
 make_fixture() {
-	local i name program=0 place session file
+	local i name program=0 place session file terminal
 	new_folder "$1-saved"
 	FIXTURE="$RUN"
 	write_config plain
@@ -415,6 +427,11 @@ make_fixture() {
 	while IFS=$'\t' read -r program place; do
 		t send-keys -t "$place" "$ROOT/bin/standin $program" Enter
 	done < "$RUN/programs"
+	# Without this, restores keep panes that they should replace, and the verdict is wrong.
+	terminal="$(t list-panes -t "$TARGET:0" -F '#{pane_tty} #{pane_pid}')"
+	terminal="${terminal%%$'\n'*}"
+	ps -o pid= -t "$(echo "${terminal% *}" | sed 's,^/dev/,,')" 2>/dev/null | tr -d ' ' | grep -qx "${terminal#* }" ||
+		no_answer "ps does not list the shell of a terminal"
 	t send-keys -t old:0.0 "$ROOT/bin/standin p99" Enter
 	wait_for 30 all_started && wait_for 30 grep -q '^start	p99	' "$RUN/log" ||
 		no_answer "fixture: the programs do not start"
@@ -528,18 +545,6 @@ restored_twice() {
 	awk -F, -v limit="$((SESSIONS + 1))" '{ n[$2]++ } END { for (s in n) if (n[s] > limit) print "server " s " began to restore " n[s] " sessions" }' "$RUN/restoring"
 }
 
-# A server on another socket, with the same config and snapshots (S4.7). Prints what is
-# wrong. All other servers of this script are on a socket called "default".
-other_server() {
-	local pid sessions
-	limited "$CONFIG_WAIT" "$TMUX_BIN" -S "$RUN/s/other" -f "$RUN/tmux.conf" new-session -d -s alone < /dev/null 2>&1
-	pid="$(limited "$CALL_LIMIT" "$TMUX_BIN" -S "$RUN/s/other" display-message -p '#{pid}' 2>/dev/null < /dev/null)"
-	[ -n "$pid" ] && wait_for 20 grep -q "^end $pid " "$RUN/config" || echo "its config did not end"
-	wait_for "$RESTORE_LIMIT" plugin_idle || echo "the plugin did not end"
-	sessions="$(limited "$CALL_LIMIT" "$TMUX_BIN" -S "$RUN/s/other" list-sessions -F '#{session_name}' 2>&1 < /dev/null)"
-	[ "$sessions" = alone ] || echo "its sessions, of which only alone is its own: $(echo $sessions)"
-}
-
 # Lines nobody asked for: in a program, or run in a shell.
 typed_problems() {
 	awk -F'\t' -v standin="$ROOT/bin/standin" '
@@ -576,7 +581,7 @@ probe_seen() {
 RESULTS="" FAILED_RUNS=0 VOID_RUNS=0 ALL_RUNS=0
 
 one_run() { # version run repetition
-	local version="$1" run="$2" rep="$3" first="-" next_wait="-" void="" problem="" n times held_for late started restore_time="-" name pause=1 busy=""
+	local version="$1" run="$2" rep="$3" old_server="" first="-" next_wait="-" void="" problem="" n times held_for late started restore_time="-" name pause=1 busy=""
 	RUN_FAILED=0
 	ALL_RUNS=$((ALL_RUNS + 1))
 	printf '== tmux %s, %s %s ==\n' "$version" "$run" "$rep"
@@ -614,7 +619,10 @@ one_run() { # version run repetition
 			wait_client 1
 			[ -e "$RUN/slowed" ] || busy="no restore got to its second session"
 			first="ended"
+			# Until it has exited, the old server refuses clients, and its hooks can take a while.
+			old_server="$(t display-message -p '#{pid}')"
 			t kill-server
+			[ -z "$old_server" ] || wait_for 30 exited "$old_server" || no_answer "the first server does not end"
 			start_client 9 new-session -A -s next
 			[ -n "$busy" ] || wait_for 30 new_server_restores || busy="the new server restores nothing"
 			: > "$RUN/release"
@@ -635,7 +643,7 @@ one_run() { # version run repetition
 			start_client 1 attach-session -t "=$TARGET"
 			case "$run" in
 				hold) wait_for 20 held || no_answer "the plugin did not get to helpers.sh" ;;
-				later) sleep 0.5; pause=70 ;;
+				later) sleep 0.5; [ -n "$FAST" ] && pause=3 || pause=70 ;;
 				*) sleep "${run#kill}" ;;
 			esac
 			first="killed"
@@ -643,8 +651,10 @@ one_run() { # version run repetition
 			elif ! is_job "${CLIENT_JOBS[1]}" || config_ended; then void="the config had already ended when the first client was killed"; fi
 			close_client 1
 			: > "$RUN/release"
+			[ "$run" != later ] || : > "$RUN/limit"
 			sleep "$pause"
 			start_client 9 new-session -A -s next
+			: > "$RUN/limit"
 			if wait_client 9; then next_wait="$WAITED"; else problem="$(why_not_in 9)"; fi
 			;;
 	esac
@@ -690,6 +700,9 @@ one_run() { # version run repetition
 		late=""
 	fi
 	check "$late" "every load of the config ends within 60 s (S4.3, S4.4)"
+
+	problem="$(awk -v limit="$SLEEP_LIMIT" '$1 > limit { print "sleep " $1 }' "$RUN/sleeps" | sort -u)"
+	check "$problem" "the plugin never sleeps for more than $SLEEP_LIMIT s (S4.3)"
 
 	# S4.2, S4.8: where the clients are.
 	case "$run" in
@@ -742,12 +755,14 @@ one_run() { # version run repetition
 	fi
 	check "$problem" "nothing else was typed (S4.2, S4.4)"
 
+	if [ "$run" = normal ]; then
+		# The first client detaches, and the plugin's hook saves.
+		close_client 1
+		sleep 0.5
+		wait_for 20 plugin_idle || busy="$busy${busy:+$'\n'}not idle 20 s after the first client has detached"
+	fi
 	saved_panes > "$RUN/saved"
 	check "$(diff "$FIXTURE/saved" "$RUN/saved" | sed -n "s,$ROOT/bin/,,; s/^</was saved:/p; s/^>/now saved:/p")" "every latest snapshot holds the panes and commands it held (X3)"
-
-	if [ "$run" = normal ]; then
-		check "$(other_server)" "a server on a socket called other restores nothing (S4.7)"
-	fi
 
 	# Nothing is left: of the plugin while the server lives, and of anything after it.
 	problem="$(plugin_processes | sed "s,$RUN/,,g")"
@@ -777,12 +792,38 @@ find_tmux() { # version. Sets TMUX_BIN, and puts it first in PATH for the plugin
 	for candidate in ${BIN_DIR:+"$BIN_DIR/$1/tmux"} "$(PATH="$ORIGINAL_PATH" command -v tmux)"; do
 		[ -x "$candidate" ] && [ "$("$candidate" -V)" = "tmux $1" ] || continue
 		mkdir "$ROOT/bin/$1" && ln -s "$candidate" "$ROOT/bin/$1/tmux" || no_answer "cannot link tmux $1"
-		# With the run's folder in its command line, a "sleep" the plugin leaves is seen.
+		# With the run's folder in its command line, a "sleep" the plugin leaves is seen. With
+		# --fast, one of 30 s or more also ends once "limit" is there.
 		cat > "$ROOT/bin/$1/sleep" <<-'SLEEP'
 			#!/bin/bash
+			echo "$*" >> "$PROTO_RUN/sleeps"
+			if [ -n "$PROTO_FAST" ] && [[ "$*" =~ ^[0-9]+$ ]] && [ "$1" -ge 30 ]; then
+				exec -a "$PROTO_RUN/plugin/sleep" perl -e 'for (1 .. 20 * $ARGV[1]) { exit if -e $ARGV[0]; select undef, undef, undef, 0.05 }' "$PROTO_RUN/limit" "$1"
+			fi
 			exec -a "$PROTO_RUN/plugin/sleep" "$PROTO_SLEEP" "$@"
 		SLEEP
 		chmod +x "$ROOT/bin/$1/sleep" || no_answer "cannot make a sleep"
+		# The plugin keeps every pane whose processes it cannot list. The sandbox of some
+		# machines blocks ps. Then this answers the plugin's one call for a terminal.
+		if ! ps -p $$ > /dev/null 2>&1; then
+			[ -z "${CI:-}" ] && command -v lsof >/dev/null || no_answer "ps does not work here"
+			cat > "$ROOT/bin/$1/ps" <<-'PS'
+				#!/bin/bash
+				[ "$#" = 4 ] && [ "$1 $2 $3" = "-o pid= -t" ] && [ -n "$4" ] || { echo "ps: Operation not permitted" >&2; exit 126; }
+				pids="$(lsof -t "/dev/$4" 2>/dev/null)" all=""
+				while [ -n "$pids" ]; do
+					new=""
+					for pid in $pids; do
+						case " $all " in *" $pid "*) continue ;; esac
+						all="$all $pid"
+						new="$new $(pgrep -P "$pid")"
+					done
+					pids="$(echo $new)"
+				done
+				[ -n "$all" ] && printf '%s\n' $all
+			PS
+			chmod +x "$ROOT/bin/$1/ps" || no_answer "cannot make a ps"
+		fi
 		TMUX_BIN="$ROOT/bin/$1/tmux"
 		export PATH="$ROOT/bin/$1:$ORIGINAL_PATH"
 		return

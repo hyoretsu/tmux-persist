@@ -305,38 +305,6 @@ windows_moved() {
 	done
 }
 
-# --- a hook of the user that swaps what a restore creates ---
-mark_of() { tmuxp show-options -pqv -t "$1" @persist-pane; } # pane
-swapped_by_hook() {
-	local label how old id new
-	for how in new-window split-window; do
-		label="a hook swaps right after $how"
-		new_idle swap
-		old="$pane $(tmuxp split-window -d -h -P -F '#{pane_id}' -t "$pane")"
-		begin_snapshot swap
-		add_window 0 saved 1 '*'
-		add_pane 0 0 "" "" 1
-		add_pane 0 1
-		if [ "$how" = new-window ]; then
-			add_window 1 more
-			add_pane 1 0 "" "" 1
-			tmuxp set-hook -g after-new-window 'swap-window -d -s swap:0 -t swap:1'
-		else
-			add_pane 0 2
-			tmuxp set-hook -g after-split-window 'swap-pane -d -s swap:0.0 -t swap:0.2'
-		fi
-		end_snapshot
-		restore_run swap quiet swap
-		tmuxp set-hook -gu "after-$how"
-		new="$(live_panes swap | grep -vx -e "${old% *}" -e "${old#* }")"
-		assert_eq "$(echo "$new" | grep -c '^%')" 1 "setup: one new pane"
-		assert_eq "$(pane_value "$new" '#{window_index}.#{pane_index}')" 0.0 "setup: the hook has swapped"
-		assert_eq "$(mark_of "$new")" restored "$label: the new pane is marked"
-		for id in $old; do assert_eq "$(mark_of "$id")" "" "$label: a pane from before is not"; done
-		end_case "$label"
-	done
-}
-
 # --- a window that the user zooms ---
 _zoomed() { tmuxp display-message -p -t zoom:0 '#{window_zoomed_flag} #{pane_id}'; }
 window_zoomed() {
@@ -364,6 +332,6 @@ window_zoomed() {
 restore_setup
 assert_ps_works
 run_cases program_in_new_pane program_while_typing id_on_another_server restored_again old_pane_goes_away disk_full disk_full_at_layout \
-	windows_moved swapped_by_hook window_zoomed
+	windows_moved window_zoomed
 restore_teardown
 finish

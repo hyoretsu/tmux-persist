@@ -156,8 +156,71 @@ slow_shell_after_interruption() {
 	end_case "$label"
 }
 
+# --- a hook of the user that swaps what a restore creates ---
+mark_of() { tmuxp show-options -pqv -t "$1" @persist-pane; } # pane
+swapped_by_hook() {
+	local label how old id new
+	for how in new-window split-window; do
+		label="a hook swaps right after $how"
+		new_idle swap
+		old="$pane $(tmuxp split-window -d -h -P -F '#{pane_id}' -t "$pane")"
+		begin_snapshot swap
+		add_window 0 saved 1 '*'
+		add_pane 0 0 "" "" 1
+		add_pane 0 1
+		if [ "$how" = new-window ]; then
+			add_window 1 more
+			add_pane 1 0 "" "" 1
+			tmuxp set-hook -g after-new-window 'swap-window -d -s swap:0 -t swap:1'
+		else
+			add_pane 0 2
+			tmuxp set-hook -g after-split-window 'swap-pane -d -s swap:0.0 -t swap:0.2'
+		fi
+		end_snapshot
+		restore_run swap quiet swap
+		tmuxp set-hook -gu "after-$how"
+		new="$(live_panes swap | grep -vx -e "${old% *}" -e "${old#* }")"
+		assert_eq "$(echo "$new" | grep -c '^%')" 1 "setup: one new pane"
+		assert_eq "$(pane_value "$new" '#{window_index}.#{pane_index}')" 0.0 "setup: the hook has swapped"
+		assert_eq "$(mark_of "$new")" restored "$label: the new pane is marked"
+		for id in $old; do assert_eq "$(mark_of "$id")" "" "$label: a pane from before is not"; done
+		end_case "$label"
+	done
+}
+
+# Such a line can look like an answer to the restore's own call.
+printed_by_hook() {
+	local label hook marked print
+	for hook in after-new-window after-split-window session-created; do
+		label="a hook that prints, $hook"
+		lone_snapshot marked
+		restore_run marked quiet marked
+		wait_started saved_marked
+		marked="$(live_panes marked)"
+		assert_eq "$(mark_of "$marked")" restored "setup: a pane that a restore marked"
+		two_window_snapshot printed
+		if [ "$hook" != session-created ]; then
+			new_idle printed
+			note_pane old "$pane"
+		fi
+		print="display-message -p -t $marked '#{pane_id}'"
+		tmuxp set-hook -g "$hook" "$print ; display-message -p 'a line' ; $print"
+		restore_run printed quiet printed
+		tmuxp set-hook -gu "$hook"
+		assert_eq "$(mark_of "$marked")" restored "$label: the earlier mark stays"
+		[ "$hook" = session-created ] || assert_removed old "$label: the old pane is replaced"
+		assert_eq "$(listing printed)" "0.0 first 11|1.0 second 01|" "$label: windows and panes as saved"
+		assert_eq "$(for pane in $(live_panes printed); do mark_of "$pane"; done | tr '\n' ' ')" "restored restored " "$label: the new panes are marked"
+		assert_started_once "$label" printed_0 printed_1
+		assert_contains "$(state_of printed)" "done-" "$label: the state is done"
+		assert_eq "$(run_errors printed)" "" "$label: nothing is reported"
+		end_case "$label"
+	done
+}
+
 restore_setup
 assert_ps_works
-run_cases taken_over_later used_at_removal unknown_foreground hooks_that_exit window_of_the_user slow_shell_after_interruption
+run_cases taken_over_later used_at_removal unknown_foreground hooks_that_exit window_of_the_user \
+	slow_shell_after_interruption swapped_by_hook printed_by_hook
 restore_teardown
 finish

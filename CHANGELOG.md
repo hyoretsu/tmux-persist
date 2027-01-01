@@ -72,7 +72,8 @@
   on macOS too, if `C.UTF-8` or `en_US.UTF-8` is installed.
 - The [snippets that save when a shell exits](docs/auto_save_and_restore.md) now save
   the shell's own session, also when your terminal shows another one or none is
-  attached. Copy them again to get this: the old ones work as before.
+  attached. Copy them again to get this: the old ones work as before, except in a
+  session called `--`, which they no longer save.
 - Added `scripts/restore.sh all`, which restores every saved session in one pass,
   e.g. after losing the whole tmux server. A session that comes back with panes
   missing, because the old server was still shutting down, is retried; sessions

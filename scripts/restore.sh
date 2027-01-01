@@ -402,15 +402,19 @@ set_text() { # text target format command...
 NEW_PANE=""
 NEW_WINDOW=""
 create_session() { # new-session argument...
-	local name="$RESTORE_SESSION" temporary="persist-restore-$$" option="@persist-name-$$" made id now
+	local name="$RESTORE_SESSION" temporary="persist-restore-$$" option="@persist-name-$$" made server id now
 	new_own_state
-	# "-N": if the server has ended, this must not start another one.
-	made="$(tmux -N new-session -d -P -F "#{session_id} #{window_index} #{pane_id}" -s "$temporary" "$@" \; \
+	made="$(tmux new-session -d -P -F "#{pid} #{session_id} #{window_index} #{pane_id}" -s "$temporary" "$@" \; \
 		set-option -t "$temporary:" @persist-session "$OWN_STATE" \; \
 		set-option -t "$temporary:" -- "$option" "$(escape_semicolon "$name")" \; \
 		rename-session -t "$temporary:" "#{$option}" 2>/dev/null)"
 	[ -n "$made" ] || return 1
-	read -r id NEW_WINDOW NEW_PANE <<< "$made"
+	read -r server id NEW_WINDOW NEW_PANE <<< "$made"
+	if [ "$server" != "$SERVER_PID" ]; then
+		# The server has ended, and this started another one.
+		tmux kill-session -t "$id:"
+		return 4
+	fi
 	now="$(session_name_by_id "$id")" || return 4
 	if [ "$now" != "$name" ] && [[ "$name" == *\\* ]]; then
 		# Some versions put a backslash before some characters. The saved name already has

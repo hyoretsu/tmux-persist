@@ -83,7 +83,7 @@ set_auto_restore_hook() {
 		# runs, so pass the session's id ("$12"), never its name. Replace, not
 		# append, to stay idempotent across config reloads.
 		tmux set-hook -g session-created \
-			"run-shell \"$CURRENT_DIR/scripts/restore.sh _hook '_session_id=#{hook_session}' quiet\"" 2>/dev/null
+			"run-shell \"$CURRENT_DIR/scripts/restore.sh _hook '_server_pid=#{pid}' '_session_id=#{hook_session}' quiet\"" 2>/dev/null
 	else
 		tmux set-hook -gu session-created 2>/dev/null
 		tmux set-option -g "$marks_option" ""

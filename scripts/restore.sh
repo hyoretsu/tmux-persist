@@ -273,7 +273,8 @@ started_as_plain_shell() { # start-command default-command
 }
 
 # True if the old pane may be replaced: the session is new, the pane is its only one and
-# nobody else's, no restore created it, and it shows an unused shell. Whatever can't be checked counts as use.
+# nobody else's, no restore created it, and it shows an unused shell. Whatever can't be
+# checked counts as use.
 # A new pane has no shell for a moment, and a new shell runs programs while it starts, so
 # wait up to 3 seconds. The hook doesn't wait for a program that stays in the first 5
 # seconds of a session: some prompts keep one.
@@ -395,8 +396,8 @@ set_text() { # text target format command...
 }
 
 # Creates a session with its state and exactly the name $RESTORE_SESSION, and marks its pane.
-# That is one call, so the session's hook finds the state. tmux expands a new name as a format, so the name
-# is read from an option. Sets TARGET, and NEW_WINDOW (its number and id) and NEW_PANE to
+# That is one call, so the session's hook finds the state. tmux expands a new name as a
+# format, so the name is read from an option. Sets TARGET, and NEW_WINDOW (its number and id) and NEW_PANE to
 # what is in it. Returns
 #   1  tmux could not create it
 #   2  another session has the name by now
@@ -608,8 +609,8 @@ shows_idle_shell() { # pane deadline
 }
 
 # Types the saved programs into the panes that this restore created. Sets NOT_TYPED to
-# those whose pane shows no waiting shell, REFUSED to those that can't be typed safely, and IDLE to those
-# of other panes that only show a shell.
+# those whose pane shows no waiting shell, REFUSED to those that can't be typed safely, and
+# IDLE to those of other panes that only show a shell.
 restore_programs() {
 	local _ window index dir command pane i deadline=$((SECONDS + 10))
 	local -a commands=() windows=() indexes=() dirs=()
@@ -695,7 +696,7 @@ restore_session() { # [session with the snapshot] [original]
 
 	[ ! -L "$(last_session_file "$snapshot_of")" ] || had_link="true"
 	file="$(snapshot_last "$snapshot_of")"
-	status=$?
+	status=1
 	if [ -z "$file" ] && [ "$had_link" != "true" ]; then
 		release_untouched
 		handled

@@ -872,7 +872,7 @@ finish_session() {
 		[ -z "$TEXT_LOST" ] ||
 			report "'$name' is unfinished: a saved text could not be prepared. Is the disk full?"
 		[ -z "$NOT_TYPED" ] ||
-			report "'$name': not started, because no waiting shell appeared in the pane: $NOT_TYPED"
+			report "'$name': not started, because no shell was seen waiting in the pane: $NOT_TYPED"
 		[ -z "$REFUSED" ] || report "'$name': not started, because it can't be typed safely: $REFUSED"
 	fi
 	remove_work_folder

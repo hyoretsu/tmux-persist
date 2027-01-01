@@ -98,7 +98,7 @@ command_to_type() { # command dir
 # the background does not matter, because some prompts keep one.
 # Sets PANE_SHELL to what runs. Returns 3 if the pane is gone.
 PANE_SHELL=""
-_shell_is_ready() { # pane
+_shell_is_ready() { # pane text
 	local id terminal pid mode default_shell default_command foreground
 	{
 		read -r id terminal pid mode
@@ -114,6 +114,7 @@ _shell_is_ready() { # pane
 	# The default-command can name a shell that is not on the list.
 	is_shell "$PANE_SHELL" "$default_shell" ||
 		{ [ -n "$PANE_SHELL" ] && [[ " ${TMUX_DEFAULT_COMMAND//\// } " == *" $PANE_SHELL "* ]]; } || return 1
+	! _is_long "$2" || ! _takes_short_lines "$terminal" || return 1
 	runs_nothing_else "$terminal" "$pid" "$default_command"
 	[ $? -eq 1 ] || return 0
 	foreground="$(ps -o tpgid= -p "$pid" 2>/dev/null | tr -d ' ')"
@@ -125,18 +126,32 @@ _shell_is_ready() { # pane
 	fi
 }
 
+_is_long() { # text
+	local LC_ALL=C
+	[ "${#1}" -ge 1000 ]
+}
+
+# True as long as no line editor runs, e.g. because the shell still starts. The terminal
+# then drops the rest of a long line, on macOS after 1024 bytes.
+_takes_short_lines() { # terminal
+	[[ "$(stty -a < "$1")" =~ (^|[[:space:]])icanon ]]
+}
+
 # Types a command into a pane that this restore created. The user can have started to use
 # the pane, so its shell is checked right before. tmux checks again what it can, in the
 # same call.
+# The text goes through a buffer, because send-keys types into every pane of a window with
+# synchronize-panes. It is there only during that one call, so it never stays behind.
 # Returns 1 if the pane is in use or not ready yet, 3 if it is gone.
 _type_command() { # pane text
-	local unused
-	_shell_is_ready "$1" || return
-	unused="#{&&:#{==:#{pane_id} #{pane_in_mode},$1 0},#{==:#{pane_current_command},$PANE_SHELL}}"
-	# "-l" and "--": the text is never read as a key name or an option. In one call, so
-	# that a command is never left without its Enter.
-	[ "$(on_server if-shell -F -t "$1" "$unused" \
-		"$(tmux_command send-keys -t "$1" -l -- "$2" "$THEN" send-keys -t "$1" C-m "$THEN" display-message -p typed)" 2>/dev/null)" = "typed" ]
+	local unused raw="" buffer="persist-$$"
+	# Newer versions change control characters without "-S".
+	[[ "$(tmux list-commands paste-buffer 2>/dev/null)" != *"S]"* ]] || raw="-S"
+	_shell_is_ready "$1" "$2" || return
+	unused="#{&&:#{==:#{pane_id} #{pane_in_mode} #{?pane_dead,1,0},$1 0 0},#{==:#{pane_current_command},$PANE_SHELL}}"
+	[ "$(printf '%s\r' "$2" | on_server load-buffer -b "$buffer" - "$THEN" if-shell -F -t "$1" "$unused" \
+		"$(tmux_command paste-buffer -d -r $raw -b "$buffer" -t "$1" "$THEN" display-message -p typed)" \
+		"$(tmux_command delete-buffer -b "$buffer")" 2>/dev/null)" = "typed" ]
 }
 
 # Prints $1, text taken from the saved command $2, so that any shell (bash, zsh,

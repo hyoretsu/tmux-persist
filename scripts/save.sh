@@ -33,6 +33,8 @@ while [ "$#" -gt 0 ]; do
 	esac
 	shift
 done
+# Before any session is looked up: on another server, its id is another session's.
+SERVER_PID="$(tmux display-message -p "#{pid}")"
 if [ "$SAVE_ALL" != "true" ]; then
 	if [ -z "$SAVE_SESSION" ] && [ "$NAME_REQUIRED" != "true" ]; then
 		SAVE_SESSION="$(tmux display-message -p "#{client_session}")"
@@ -371,6 +373,7 @@ stage_complete_session() {
 	local live before identity name staged attempt result
 	live="$(list_live_panes)" || return
 	identity="$(cut -f 5 <<< "$live" | head -1)"
+	[ "${identity##* }" = "$SERVER_PID" ] || return
 	name="$(cut -f 6 <<< "$live" | head -1)"
 	for attempt in 1 2 3; do
 		if [ "$name" != "$session" ]; then

@@ -72,7 +72,7 @@ covers saving on `Ctrl-d` via shell integration.
 
 | Option | Default | Description |
 |---|---|---|
-| `@persist-never-overwrite` | `''` | Set to any non-empty value to never overwrite a freshly created single pane during restore (disables the "restore from scratch" overwrite). |
+| `@persist-never-overwrite` | `''` | Set to any non-empty value to never replace the single pane of a new session during restore. See [what a restore replaces](auto_save_and_restore.md#what-a-restore-replaces). |
 | `@persist-hook-<name>` | — | Run a shell command at a lifecycle point. See [hooks](hooks.md). Points: `post-save-layout`, `post-save-all`, `pre-restore-all`, `pre-restore-pane-processes`, `post-restore-all`. |
 
 ## Exposed by the plugin (read-only)

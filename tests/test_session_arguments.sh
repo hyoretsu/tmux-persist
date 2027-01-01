@@ -188,6 +188,9 @@ assert_eq "$(live)" "_bootstrap all foo work " "session-created hook: no other s
 tmuxp set-hook -gu session-created
 tmuxp set -g @persist-hook-post-restore-all ""
 
+# A restore pauses the automatic saves of its session for a minute.
+for session in all foo work; do tmuxp set -t "$(id_of "$session"):" @persist-session "done"; done
+
 rm -f "$DONE"
 set_counter_hook post-save-all "$DONE"
 attach_control_client work

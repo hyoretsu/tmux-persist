@@ -24,11 +24,13 @@ attach_control_client work
 # --- save: only the session named after "--" ---
 quoted() { local all; printf -v all ' %q' "$@"; echo "${all# }"; }
 check_named_save() { # name nn args...
-	local name="$1" nn="$2" label
+	local name="$1" nn="$2" label said
 	shift 2
 	label="save.sh $(quoted "$@")"
 	empty_persist_dir
+	said="$(messages 'saved!')"
 	run_script save.sh "$@"
+	[[ " $* " != *" quiet "* ]] || assert_eq "$(messages 'saved!')" "$said" "$label: no message"
 	assert_only_saved "$label" "$name"
 	assert_own_snapshot "$label" "$name" "$name" "$nn"
 	assert_eq "$status" "0" "$label: exit code"
@@ -110,23 +112,30 @@ close_all_but_work() {
 # delete the saved contents before the new pane has read them.
 window_names() { tmuxp list-windows -t "$1:" -F '#{window_name}'; } # id
 live() { tmuxp list-sessions -F '#{session_name}' | LC_ALL=C sort | tr '\n' ' '; }
-check_named_restore() { # name nn
-	local label="restore.sh quiet -- $1" id work_panes
+check_named_restore() { # name nn args...
+	local label="restore.sh $(quoted "${@:3}")" id work_panes said
 	close_all_but_work
 	assert_file "$TEST_PERSIST_DIR/$1_last" "$label: has a snapshot"
 	work_panes="$(tmuxp list-panes -t "$work:" -F '#{pane_id}')"
-	run_script restore.sh quiet -- "$1"
+	# A restore takes the client to its session, and the client ends with that one.
+	detach_clients
+	attach_control_client work
+	assert_ne "$(tmuxp list-clients)" "" "$label: a client is attached"
+	said="$(messages 'complete!')"
+	run_script restore.sh "${@:3}"
+	assert_eq "$(messages 'complete!')" "$said" "$label: no message"
 	assert_eq "$(live)" "$(printf '%s\n' _bootstrap work "$1" | LC_ALL=C sort | tr '\n' ' ')" "$label: only this session came back"
 	id="$(id_of "$1")"
 	assert_eq "$([ -z "$id" ] || window_names "$id")" "own-$2" "$label: from its own snapshot"
 	assert_eq "$(tmuxp list-panes -t "$work:" -F '#{pane_id}')" "$work_panes" "$label: another session keeps its pane"
 }
-check_named_restore all 11
-check_named_restore quiet 12
-check_named_restore -- 13
-check_named_restore _hook 14
-check_named_restore _deferred_focus_restore 16
-check_named_restore "$with_id" 17
+check_named_restore all 11 quiet -- all
+check_named_restore all 11 -- all quiet
+check_named_restore quiet 12 quiet -- quiet
+check_named_restore -- 13 quiet -- --
+check_named_restore _hook 14 quiet -- _hook
+check_named_restore _deferred_focus_restore 16 quiet -- _deferred_focus_restore
+check_named_restore "$with_id" 17 quiet -- "$with_id"
 
 # --- what a restore tells its hooks ---
 REPORT="$RUN_DIR/report"

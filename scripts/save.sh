@@ -250,7 +250,7 @@ dump_panes() {
 	local full_command
 	dump_panes_raw "$1" |
 		while IFS=$d read line_type session_name window_number window_active window_flags pane_index pane_title dir pane_active pane_command pane_pid history_size; do
-			# Same as in dump_windows.
+			# The rest of a directory's name after a newline is no pane.
 			[ "$line_type" = "pane" ] || continue
 			# not saving panes from grouped sessions
 			if is_session_grouped "$session_name"; then
@@ -269,8 +269,6 @@ dump_panes() {
 dump_windows() {
 	dump_windows_raw "$1" |
 		while IFS=$d read line_type session_name window_id window_index window_name window_active window_flags window_layout; do
-			# If the session closed after save_session checked its name, tmux may
-			# list another one, whose name can contain newlines and forge lines.
 			[ "$line_type" = "window" ] || continue
 			# not saving windows from grouped sessions
 			if is_session_grouped "$session_name"; then
@@ -423,7 +421,7 @@ save_or_note() {
 	status=$?
 	rm -rf "$(persist_dir)/save"
 	[ "$status" -eq "$SAVED_STATUS" ] && return
-	shown="'${session//[$'\n\t']/ }'"   # tmux up to 3.1 allows newlines and tabs in names
+	shown="'$session'"
 	if [ "$status" -ne "$SKIPPED_STATUS" ]; then
 		UNSAVED_SESSIONS+=("$session")
 		NOT_SAVED+="${NOT_SAVED:+, }$shown"

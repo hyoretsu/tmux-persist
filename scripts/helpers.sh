@@ -10,7 +10,7 @@ else
 fi
 persist_dir_option="@persist-dir"
 
-SUPPORTED_VERSION="1.9"
+SUPPORTED_VERSION="3.2"
 _PERSIST_DIR=""
 
 d=$'\t'
@@ -272,22 +272,6 @@ is_session_unnamed() {
 	# or pane of the current session. If the list fails, the session gets saved.
 	tmux list-sessions -F '#{session_id} #{session_name}' 2>/dev/null |
 		\grep -qxF "\$$session_name $session_name"
-}
-
-# True when the name of the session that target $1 resolves to contains a newline
-# or a tab. tmux up to 3.1 allows them, and they would read as extra lines and
-# fields in a layout file. Asks tmux instead of trusting $1, which may be only one
-# line of such a name. A name without newlines yields one line here, however many
-# panes and windows the session has; "|" keeps a newline at the end of the name.
-session_name_has_newline_or_tab() {
-	local target="$1" names
-	[[ "$target" == *[$'\n\t']* ]] && return 0
-	names="$(tmux list-windows -t "$target:" -F "#{session_id} #{session_name}|" 2>/dev/null)"
-	[ -n "$names" ] || return 1   # nothing listed, so no name to judge
-	# LC_ALL=C: names may hold invalid UTF-8, which makes BSD sort fail. If it
-	# fails anyway, assume the worst.
-	names="$(printf '%s\n' "$names" | LC_ALL=C sort -u)"
-	[[ -z "$names" || "$names" == *[$'\n\t']* ]]
 }
 
 # pane content file helpers

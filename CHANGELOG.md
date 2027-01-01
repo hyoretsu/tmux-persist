@@ -2,6 +2,9 @@
 
 ### v5.1.3, 2026-12-31
 
+- tmux 3.2 or later is now required. On an older tmux nothing is saved or restored,
+  and the save and restore keys show a message that says so. Snapshots made under
+  older tmux versions still restore.
 - Sessions with no explicit name can now be skipped on save, opt-in, to avoid
   littering the persist dir with `8_last`-style snapshots for tmux's own
   auto-numbered throwaway sessions (`set -g @persist-save-unnamed 'off'`).
@@ -20,9 +23,8 @@
   shell command when the session was created or restored. Names are now only ever
   treated as data, and sessions named `all` or `quiet`, or with spaces in the
   name, are auto-restored correctly. Sessions whose name starts with `$` are no
-  longer auto-restored, and on tmux 3.1 and older sessions with a newline or tab
-  in the name are no longer saved or auto-restored. Reload your tmux config or
-  restart tmux after updating: a running server keeps the old hook until then.
+  longer auto-restored. Reload your tmux config or restart tmux after updating: a
+  running server keeps the old hook until then.
 - Snapshots are now readable only by you, whatever your umask is. Snapshots
   written by older versions become private on the next save or plugin load. The
   persist dir itself is set to `0700` when the plugin creates it or it is the

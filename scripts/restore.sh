@@ -64,7 +64,6 @@ for arg in "$@"; do
 		all) RESTORE_ALL="true" ;;
 		_deferred_focus_restore) RESTORE_DEFERRED_FOCUS="true" ;;
 		_session_id=*)
-			session_name_has_newline_or_tab "${arg#*=}" && exit 0
 			RESTORE_SESSION="$(tmux list-windows -t "${arg#*=}" -F "#{session_name}" 2>/dev/null | head -1)"
 			case "$RESTORE_SESSION" in ""|\$*) exit 0 ;; esac
 			;;
@@ -196,9 +195,7 @@ pane_creation_command() {
 }
 
 # "new-session -s" expands formats, so an unescaped "#(cmd)" in a name runs cmd.
-# tmux before 2.7 does not expand them there, so it must get the name as it is.
 escape_session_name() {
-	[ "$(tmux -V | tr -dC '[:digit:]')" -lt 27 ] 2>/dev/null && { printf '%s\n' "$1"; return; }
 	case "$1" in
 		*"#("*|*"#{"*) printf '%s\n' "${1//\#/##}" ;;
 		*) printf '%s\n' "$1" ;;
@@ -695,7 +692,7 @@ restore_focus_for_all_saved_sessions() {
 }
 
 main() {
-	supported_tmux_version_ok || return
+	supported_tmux_version_ok || return 0   # or tmux covers the message with "returned 1"
 	if [ "$RESTORE_DEFERRED_FOCUS" = "true" ]; then
 		restore_focus_for_all_saved_sessions
 	elif [ "$RESTORE_ALL" = "true" ]; then

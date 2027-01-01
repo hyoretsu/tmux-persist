@@ -76,7 +76,7 @@ Optional:
 - [restoring AI agent CLI sessions](docs/restoring_agent_sessions.md) (`claude`, `codex`, `copilot`, `cursor-agent`, `agy`, `gemini`, `opencode`)
 - [restoring a previously saved environment](docs/restoring_previously_saved_environment.md)
 
-Requirements / dependencies: `tmux 1.9` or higher, `bash`.
+Requirements / dependencies: `tmux 3.2` or higher, `bash`.
 
 Tested and working on Linux, OSX and Cygwin.
 

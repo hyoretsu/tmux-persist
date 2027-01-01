@@ -21,6 +21,12 @@ session_state() { # target
 	printf '%s\n' "${answer#$'\n'}"
 }
 
+# True if a call printed the line "persist-<word>-<own pid>". A hook of the user can print
+# other lines in the same call.
+call_printed() { # word output
+	[[ $'\n'"$2"$'\n' == *$'\n'"persist-$1-$$"$'\n'* ]]
+}
+
 # Changes the state only if it is the expected one (empty: unset). tmux runs the
 # comparison and the change as one step.
 session_state_set() { # target expected new
@@ -31,8 +37,8 @@ session_state_set() { # target expected new
 	[ -n "$id" ] || return
 	local pid="#{pid}"
 	local condition="#{&&:#{==:#{pid},${SERVER_PID-$pid}},#{==:#{@persist-session},$2}}"
-	local change="set-option -t '$id:' @persist-session '$3' ; display-message -p changed"
-	[ "$(tmux if-shell -F -t "$id:" "$condition" "$change" 2>/dev/null)" = "changed" ]
+	local change="set-option -t '$id:' @persist-session '$3' ; display-message -p persist-changed-$$"
+	call_printed changed "$(tmux if-shell -F -t "$id:" "$condition" "$change" 2>/dev/null)"
 }
 
 # True if the process in a "restoring-" state is a running restore.sh, or if that

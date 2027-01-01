@@ -153,9 +153,9 @@ _type_command() { # pane text
 	_shell_is_ready "$1" || return
 	[ -z "$long" ] || _has_line_editor "$PANE_TERMINAL" || return 4
 	unused="#{&&:#{==:#{pane_id} #{pane_in_mode} #{?pane_dead,1,0},$1 0 0},#{==:#{pane_current_command},$PANE_SHELL}}"
-	[ "$(printf '%s\r' "$2" | on_server load-buffer -b "$buffer" - "$THEN" if-shell -F -t "$1" "$unused" \
-		"$(tmux_command paste-buffer -d -r $raw -b "$buffer" -t "$1" "$THEN" display-message -p typed)" \
-		"$(tmux_command delete-buffer -b "$buffer")" 2>/dev/null)" = "typed" ]
+	call_printed typed "$(printf '%s\r' "$2" | on_server load-buffer -b "$buffer" - "$THEN" if-shell -F -t "$1" "$unused" \
+		"$(tmux_command paste-buffer -d -r $raw -b "$buffer" -t "$1" "$THEN" display-message -p "persist-typed-$$")" \
+		"$(tmux_command delete-buffer -b "$buffer")" 2>/dev/null)"
 }
 
 # Prints $1, text taken from the saved command $2, so that any shell (bash, zsh,

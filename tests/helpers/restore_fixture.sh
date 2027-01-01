@@ -15,8 +15,8 @@ SI_WAIT_LIMIT=25
 export SI_HOLD_LIMIT=40
 # The call that types a command (send-keys or paste-buffer), and the one that first has its
 # text (send-keys, load-buffer or set-buffer).
-TYPING='tmux *if-shell*[nt][de]-[kb][eu]*'
-FILLING='tmux *[dt]-[kb][eu]*'
+TYPING='tmux *if-shell*[nt][de]-[kb][eu][yf][sf][ e]*'
+FILLING='tmux *[dt]-[kb][eu][yf][sf][ e]*'
 SHELL_COMMAND="env PS1=RDY HISTFILE= /bin/bash --norc --noprofile"
 
 write_prog() { # folder

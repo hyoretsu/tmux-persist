@@ -93,6 +93,45 @@ unknown_foreground() {
 	end_case "$label"
 }
 
+copy_mode_of() { pane_value "$1" '#{pane_in_mode} #{scroll_position} #{copy_cursor_x},#{copy_cursor_y}'; } # pane
+pane_in_copy_mode() {
+	local label how before
+	for how in "before the check" "right before the call" "and stays there"; do
+		label="a restored pane is put into copy mode, $how"
+		two_window_snapshot used
+		si_hold window used before 'tmux *new-window*'
+		[ "$how" = "before the check" ] || hold_typing typing used 1
+		start_restore_run used quiet used
+		if held_at window; then
+			pane="$(live_panes used)"
+			wait_prompt "$pane"
+			[ "$how" != "before the check" ] || tmuxp copy-mode -t "$pane"
+			si_go window
+			[ "$how" = "before the check" ] || { held_at typing && tmuxp copy-mode -t "$pane"; }
+			before="$(copy_mode_of "$pane")"
+			assert_eq "${before%% *}" 1 "setup: copy mode"
+			[ "$how" = "before the check" ] || si_go typing
+			# The first pane has had its turn by then.
+			wait_started used_1
+			poll_until 1 runs used_0
+			assert_started used_0 0 "$label: nothing is typed meanwhile"
+			assert_eq "$(copy_mode_of "$pane")" "$before" "$label: no key reaches copy mode"
+			[ "$how" = "and stays there" ] || tmuxp send-keys -t "$pane" -X cancel
+		fi
+		finish_run used
+		if [ "$how" = "and stays there" ]; then
+			assert_started_once "$label" used_1
+			assert_started used_0 0 "$label: the program is not started"
+			assert_eq "$(copy_mode_of "$pane")" "$before" "$label: copy mode is as it was"
+			assert_says used "prog used_0" "$label: the program is reported"
+		else
+			assert_started_once "$label" used_0 used_1
+			assert_eq "$(run_errors used)" "" "$label: nothing is reported"
+		fi
+		end_case "$label"
+	done
+}
+
 hooks_that_exit() {
 	local label="hooks that run exit" hook
 	two_window_snapshot one
@@ -190,25 +229,27 @@ swapped_by_hook() {
 
 # Such a line can look like an answer to the restore's own call.
 printed_by_hook() {
-	local label hook marked print
-	for hook in after-new-window after-split-window session-created; do
-		label="a hook that prints, $hook"
+	local label hooks hook marked print
+	# The last ones run in the calls that set the state, type a command and remove the old pane.
+	for hooks in after-new-window after-split-window session-created \
+		"after-set-option after-load-buffer after-paste-buffer after-kill-pane"; do
+		label="a hook that prints, $hooks"
 		lone_snapshot marked
 		restore_run marked quiet marked
 		wait_started saved_marked
 		marked="$(live_panes marked)"
 		assert_eq "$(mark_of "$marked")" restored "setup: a pane that a restore marked"
 		two_window_snapshot printed
-		if [ "$hook" != session-created ]; then
+		if [ "$hooks" != session-created ]; then
 			new_idle printed
 			note_pane old "$pane"
 		fi
 		print="display-message -p -t $marked '#{pane_id}'"
-		tmuxp set-hook -g "$hook" "$print ; display-message -p 'a line' ; $print"
+		for hook in $hooks; do tmuxp set-hook -g "$hook" "$print ; display-message -p 'a line' ; $print"; done
 		restore_run printed quiet printed
-		tmuxp set-hook -gu "$hook"
+		for hook in $hooks; do tmuxp set-hook -gu "$hook"; done
 		assert_eq "$(mark_of "$marked")" restored "$label: the earlier mark stays"
-		[ "$hook" = session-created ] || assert_removed old "$label: the old pane is replaced"
+		[ "$hooks" = session-created ] || assert_removed old "$label: the old pane is replaced"
 		assert_eq "$(listing printed)" "0.0 first 11|1.0 second 01|" "$label: windows and panes as saved"
 		assert_eq "$(for pane in $(live_panes printed); do mark_of "$pane"; done | tr '\n' ' ')" "restored restored " "$label: the new panes are marked"
 		assert_started_once "$label" printed_0 printed_1
@@ -220,7 +261,7 @@ printed_by_hook() {
 
 restore_setup
 assert_ps_works
-run_cases taken_over_later used_at_removal unknown_foreground hooks_that_exit window_of_the_user \
-	slow_shell_after_interruption swapped_by_hook printed_by_hook
+run_cases taken_over_later used_at_removal unknown_foreground pane_in_copy_mode hooks_that_exit \
+	window_of_the_user slow_shell_after_interruption swapped_by_hook printed_by_hook
 restore_teardown
 finish

@@ -103,16 +103,10 @@ default_auto_restore="on"
 # session, so nothing is ever silently dropped out of the box; set to 'off' to
 # skip genuinely-unnamed sessions and reduce persist-dir clutter, accepting
 # the narrow residual risk that a deliberately-numeric name coincidentally
-# matching its own session gets skipped too (every skip shows a warning - see
-# save_session).
+# matching its own session gets skipped too (a manual save names every session
+# it skips).
 save_unnamed_option="@persist-save-unnamed"
 default_save_unnamed="on"
-
-# Internal marker (set per session, not user-facing): whether save_session()
-# has already warned about skipping this specific unnamed session, so a
-# long-lived throwaway session only warns once instead of on every
-# detach/close.
-unnamed_warned_option="@persist-unnamed-warned"
 
 # Internal marker (set per server) so the one-time restore of sessions that
 # already exist when the plugin loads runs only once, not on every reload.

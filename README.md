@@ -145,8 +145,9 @@ You should now be able to use the plugin.
   creates session `0` and the snapshot saved as `0` is restored into it. Opt out
   with `set -g @persist-save-unnamed 'off'` to skip unnamed sessions and avoid
   littering the persist dir with `8_last` snapshots. A session you named with a
-  number yourself is only skipped if that number is also tmux's internal id for
-  it. A message is shown once for every skipped session, whichever kind it is.
+  number yourself is skipped too if that number is also tmux's internal id for
+  it, e.g. `tmux new -s 0` as the first session: tmux has no way to tell the two
+  apart. A manual save names the sessions it skips, automatic saves don't.
 - Each snapshot bundles its layout and pane contents in one file by default.
   Store them apart with `set -g @persist-snapshot-format 'separate'`. See
   [restoring pane contents](docs/restoring_pane_contents.md) for what a snapshot

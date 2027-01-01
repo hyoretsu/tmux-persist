@@ -30,6 +30,9 @@ chmod +x "$BIN_DIR/tmux"
 arm()   { printf '%s' "$1" > "$BIN_DIR/armed"; printf '%s\n' "$2" > "$BIN_DIR/action"; }
 fired() { [ ! -e "$BIN_DIR/armed" ] && _ok "$1: interrupted as planned" || _ko "$1: interrupted as planned"; }
 die='touch "'"$BIN_DIR"'/dead"'
+# This call fails, the server lives on. With "again", so does every later such call.
+fail='exit 1'
+again='printf %s "$pattern" > "'"$BIN_DIR"'/armed"'
 
 old_path="$PATH"
 export PATH="$BIN_DIR:$PATH"
@@ -51,6 +54,8 @@ layout()    { tar xzOf "$TEST_PERSIST_DIR/$1_last" ./layout 2>/dev/null; }
 count()     { layout "$1" | \grep -c "^$2"; }
 snapshots() { ls "$TEST_PERSIST_DIR" | \grep -c "^$1_.*tgz$"; }
 has_text()  { pane_text "$1" | \grep -q "^$2"; }
+contents()  { tar xzOf "$TEST_PERSIST_DIR/$1_last" "./pane_contents/pane-$1:$2" 2>/dev/null; }
+pane_id()   { tmuxp list-panes -s -t "${1%%:*}:" -F '#{window_index}.#{pane_index} #{pane_id}' | sed -n "s/^${1#*:} //p"; }
 show()      { tmuxp send-keys -t "$1" "echo $2" Enter; poll_until 10 has_text "$1" "$2"; }
 # Snapshot names have a resolution of one second.
 next_second() { local now="$(date +%s)"; while [ "$(date +%s)" = "$now" ]; do sleep 0.1; done; }
@@ -88,7 +93,7 @@ check_interrupted "before the panes"          'list-panes -s -t work* -F pane*' 
 check_interrupted "after some panes"          'list-panes -s -t work* -F pane*'    "tmux \"\$@\" | head -2; $die"
 check_interrupted "between panes and windows" 'list-windows -t work* -F window*' "$die"
 check_interrupted "after some windows"        'list-windows -t work* -F window*'   "tmux \"\$@\" | head -1; $die"
-check_interrupted "in the pane contents"      'capture-pane -epJ * -t work:*'      "$die"
+check_interrupted "in the pane contents"      "capture-pane -epJ * -t $(pane_id work:0.1)" "$die"
 check_interrupted "in the grouped sessions"   'list-windows -t work-b* -F #*'      "$die" work-b
 
 # --- the next save is not mistaken for an unchanged one ---
@@ -111,6 +116,106 @@ arm 'list-windows -t gone* -F window*' "tmux kill-session -t gone"
 save gone
 fired "session closes"
 assert_unchanged "$before" "session closes: nothing in the persist dir changed"
+
+# ... and another one takes its place, with the same name and shape
+tmuxp new-session -d -s gone
+show gone: IMPORTANT
+next_second
+save gone
+before="$(state)"
+next_second
+arm 'list-windows -t gone* -F window*' "tmux \"\$@\"; tmux kill-session -t gone; tmux new-session -d -s gone; exit"
+save gone
+fired "session is replaced"
+assert_unchanged "$before" "session is replaced: nothing in the persist dir changed"
+tmuxp kill-session -t gone
+
+# --- single calls that fail while the server and the session live on ---
+check_call_fails() { # label pattern
+	show work: "CALL_$((round += 1))"
+	before="$(state)"
+	next_second
+	arm "$2" "$again; $fail"
+	save work
+	rm -f "$BIN_DIR/armed"
+	assert_unchanged "$before" "$1 always fails: nothing in the persist dir changed"
+	arm "$2" "$fail"
+	save work
+	fired "$1 fails once"
+	assert_contains "$(contents work 0.0)" "CALL_$round" "$1 fails once: saved with its contents"
+	assert_eq "$(count work pane) $(count work window)" "5 3" "$1 fails once: saved completely"
+}
+check_call_fails "the capture of a pane"      "capture-pane -epJ * -t $(pane_id work:0.0)"
+check_call_fails "the cursor position"        "display -p -t $(pane_id work:0.0) -F #{cursor_y}"
+check_call_fails "the list for the contents"  'list-panes -s -t work: -F #{pane_id}*#{history_size}*'
+check_call_fails "the pane list"              'list-panes -s -t work: -F pane*'
+check_call_fails "the window list"            'list-windows -t work: -F window*'
+before="$(state)"
+next_second
+show work: GROUPS
+arm 'list-sessions -F #{session_grouped}*' "$fail"
+save work-b
+fired "the list of groups"
+assert_unchanged "$before" "the list of groups fails: a grouped session is not saved as another kind"
+arm 'list-windows -t work-b* -F #{window_flags}*' "$again; $fail"
+save work-b
+rm -f "$BIN_DIR/armed"
+assert_unchanged "$before" "the windows of a grouped session fail: nothing in the persist dir changed"
+save wor
+assert_no_file "$TEST_PERSIST_DIR/wor_last" "the start of a session's name is not its name"
+
+# another save, for a session called "other", writes to the same staging folder
+before="$(state)"
+next_second
+printf 'pane\tother\t0\t1\t:*\t0\tt\t:/tmp\t1\tsh\t:\nwindow\tother\t0\t:sh\t1\t:*\tx\t:\n' > "$BIN_DIR/foreign"
+arm 'capture-pane -epJ *' "$again; cat '$BIN_DIR/foreign' > '$TEST_PERSIST_DIR/save/layout'"
+save work
+rm -f "$BIN_DIR/armed" "$BIN_DIR/foreign"
+assert_unchanged "$before" "the staged layout is of another session: nothing in the persist dir changed"
+
+# without the folder's name, nothing may go to the default one
+socket="$(tmuxp display-message -p -t work: '#{socket_path}')"
+save_outside() { env -u XDG_DATA_HOME HOME="$BIN_DIR/home" PATH="$BIN_DIR:$PATH" TMUX="$socket,1,0" "$PLUGIN_DIR/scripts/save.sh" quiet "$1" 2>/dev/null; }
+if [ -n "$socket" ]; then   # tmux 2.2 and later
+	mkdir "$BIN_DIR/home"
+	arm 'show-option -gqv @persist-dir' "$fail"
+	save_outside work
+	fired "the folder option"
+	assert_eq "$(find "$BIN_DIR/home" -name '*_last')" "" "the folder option fails: nothing is saved elsewhere"
+	rm -r "$BIN_DIR/home"
+fi
+
+# --- a session that never stops changing is saved all the same ---
+tmuxp new-session -d -s busy
+show busy: BUSY_MARK
+arm 'list-windows -t busy* -F window*' "$again; tmux new-window -d -t busy:"
+save busy
+rm -f "$BIN_DIR/armed"
+assert_contains "$(contents busy 0.0)" "BUSY_MARK" "windows open all the time: saved with its contents"
+[ "$(count busy pane)" -gt 1 ] && _ok "windows open all the time: saved with the new ones" || _ko "windows open all the time: saved with the new ones"
+for i in 1 2 3; do tmuxp split-window -d -t busy:0; tmuxp select-layout -t busy:0 tiled >/dev/null; done
+show busy:0.0 BUSY_AGAIN
+next_second
+last_pane='$(tmux list-panes -s -t busy: -F "#{pane_id}" | tail -1)'
+arm 'capture-pane -epJ *' "$again; [ \"\${@: -1}\" != \"$last_pane\" ] || tmux kill-pane -t \"$last_pane\""
+panes="$(tmuxp list-panes -s -t busy: | wc -l)"
+save busy
+rm -f "$BIN_DIR/armed"
+assert_eq "$(readlink "$TEST_PERSIST_DIR/busy_last" | \grep -c "$(date +%Y)")" "1" "panes close all the time: has a snapshot"
+assert_eq "$((panes - $(tmuxp list-panes -s -t busy: | wc -l)))" "3" "panes close all the time: one in each attempt"
+[ "$(snapshots busy)" -eq 2 ] && _ok "panes close all the time: saved" || _ko "panes close all the time: saved"
+tmuxp kill-session -t busy
+
+# --- a pane replaced by another one at the same place: layout and contents agree ---
+tmuxp new-session -d -s swap
+tmuxp split-window -d -t swap:
+mkdir "$BIN_DIR/elsewhere"
+arm 'list-windows -t swap* -F window*' "tmux kill-pane -t swap:0.1; tmux split-window -d -t swap: -c '$BIN_DIR/elsewhere'"
+save swap
+fired "pane is replaced"
+assert_contains "$(layout swap | \grep '^pane' | tail -1)" "elsewhere" "pane is replaced: saved as it is afterwards"
+tmuxp kill-session -t swap
+rmdir "$BIN_DIR/elsewhere"
 
 # --- fewer panes than before is not an interrupted save ---
 tmuxp kill-window -t work:2
@@ -147,11 +252,44 @@ save zz
 fired "pruning"
 assert_file "$old" "pruning: no snapshot is deleted without the user's setting"
 rm -f "$BIN_DIR/dead"
+arm 'show-option -gqv @persist-delete-backup-after' "$fail"
+save zz
+fired "reading the retention"
+assert_file "$old" "pruning: no snapshot is deleted if only reading the setting fails"
 save zz
 assert_file "$old" "pruning: the user's setting keeps the snapshot"
 tmuxp set -g @persist-delete-backup-after 7
 save zz
 assert_no_file "$old" "pruning: old snapshots are still deleted"
+
+# a session that could not be saved keeps its old snapshot, others are pruned
+tmuxp new-session -d -s old
+save old
+last="$TEST_PERSIST_DIR/$(readlink "$TEST_PERSIST_DIR/old_last")"
+touch_days_ago 10 "$last"
+: > "$old"
+touch_days_ago 30 "$old"
+arm 'list-windows -t old* -F window*' "tmux kill-session -t old"
+save all
+fired "pruning after a dropped save"
+assert_file "$last" "pruning: a dropped save keeps the session's old snapshot"
+assert_file "$TEST_PERSIST_DIR/old_last" "pruning: a dropped save keeps its last pointer"
+assert_no_file "$old" "pruning: the other sessions are pruned"
+
+# --- the server is replaced during the save, with a session of the same name ---
+if [ -n "$socket" ]; then
+	tmuxp new-session -d -s again
+	show again: IMPORTANT
+	save again
+	before="$(state)"
+	next_second
+	arm 'list-windows -t again* -F window*' "tmux \"\$@\"; tmux kill-server
+		until tmux -f /dev/null new-session -d -s again 2>/dev/null; do sleep 0.1; done
+		tmux set -g @persist-dir '$TEST_PERSIST_DIR'; exit"
+	save_outside again
+	fired "server is replaced"
+	assert_unchanged "$before" "server is replaced: nothing in the persist dir changed"
+fi
 
 teardown
 rm -f "$BIN_DIR"/*

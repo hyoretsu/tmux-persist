@@ -31,6 +31,20 @@ if [ "$SAVE_ALL" != "true" ] && [ -z "$SAVE_SESSION" ]; then
 	SAVE_SESSION="$(tmux display-message -p "#{client_session}")"
 fi
 
+# While FAILED_CALLS names a file, failed tmux calls are noted there, with the pane
+# or window that FAILED_FOR says they were for.
+FAILED_CALLS=""
+FAILED_FOR="-"
+tmux() {
+	command tmux "$@" && return
+	local status=$?
+	note_failure
+	return "$status"
+}
+note_failure() {
+	[ -z "$FAILED_CALLS" ] || echo "$FAILED_FOR" >> "$FAILED_CALLS"
+}
+
 grouped_sessions_format() {
 	local format
 	format+="#{session_grouped}"
@@ -76,6 +90,8 @@ window_format() {
 	format+="window"
 	format+="${delimiter}"
 	format+="#{session_name}"
+	format+="${delimiter}"
+	format+="#{window_id}"
 	format+="${delimiter}"
 	format+="#{window_index}"
 	format+="${delimiter}"
@@ -168,6 +184,8 @@ capture_pane_contents() {
 	local pane_id="$1"
 	local start_line="-$2"
 	local pane_contents_area="$3"
+	local file="$4"
+	local FAILED_FOR="$pane_id"
 	if pane_has_any_content "$pane_id"; then
 		if [ "$pane_contents_area" = "visible" ]; then
 			start_line="0"
@@ -180,7 +198,7 @@ capture_pane_contents() {
 		local filter="strip_trailing_blank_lines"
 		pane_prompt_at_bottom "$pane_id" && filter="strip_trailing_prompt"
 		tmux capture-pane -epJ -S "$start_line" -t "$pane_id" |
-			"$filter" > "$(pane_contents_file "save" "$pane_id")"
+			"$filter" > "$file" || note_failure
 	fi
 }
 
@@ -198,8 +216,9 @@ get_alternate_window_index() {
 
 dump_grouped_sessions() {
 	local current_session_group=""
-	local original_session
-	tmux list-sessions -F "$(grouped_sessions_format)" |
+	local original_session sessions
+	sessions="$(tmux list-sessions -F "$(grouped_sessions_format)")" || return
+	printf '%s\n' "$sessions" |
 		grep "^1" |
 		cut -c 3- |
 		sort |
@@ -215,6 +234,7 @@ dump_grouped_sessions() {
 				echo "grouped_session${d}${session_name}${d}${original_session}${d}:${alternate_window_index}${d}:${active_window_index}"
 			fi
 		done
+	return 0
 }
 
 # Emits the single "grouped_session" line for the given session, if it is a
@@ -248,7 +268,7 @@ dump_panes() {
 
 dump_windows() {
 	dump_windows_raw "$1" |
-		while IFS=$d read line_type session_name window_index window_name window_active window_flags window_layout; do
+		while IFS=$d read line_type session_name window_id window_index window_name window_active window_flags window_layout; do
 			# If the session closed after save_session checked its name, tmux may
 			# list another one, whose name can contain newlines and forge lines.
 			[ "$line_type" = "window" ] || continue
@@ -256,7 +276,8 @@ dump_windows() {
 			if is_session_grouped "$session_name"; then
 				continue
 			fi
-			automatic_rename="$(tmux show-window-options -vt "${session_name}:${window_index}" automatic-rename)"
+			FAILED_FOR="$window_id"
+			automatic_rename="$(tmux show-window-options -vt "$window_id" automatic-rename)"
 			# If the option was unset, use ":" as a placeholder.
 			[ -z "${automatic_rename}" ] && automatic_rename=":"
 			echo "${line_type}${d}${session_name}${d}${window_index}${d}${window_name}${d}${window_active}${d}${window_flags}${d}${window_layout}${d}${automatic_rename}"
@@ -265,17 +286,19 @@ dump_windows() {
 
 dump_pane_contents() {
 	local pane_contents_area="$(get_tmux_option "$pane_contents_area_option" "$default_pane_contents_area")"
-	dump_panes_raw "$1" |
-		while IFS=$d read line_type session_name window_number window_active window_flags pane_index pane_title dir pane_active pane_command pane_pid history_size; do
-			capture_pane_contents "${session_name}:${window_number}.${pane_index}" "$history_size" "$pane_contents_area"
+	tmux list-panes -s -t "$1:" -F "#{pane_id}${d}#{window_index}${d}#{pane_index}${d}#{history_size}" |
+		while IFS=$d read -r pane_id window_number pane_index history_size; do
+			capture_pane_contents "$pane_id" "$history_size" "$pane_contents_area" \
+				"$(pane_contents_file "save" "$1:$window_number.$pane_index")"
 		done
 }
 
 # Builds the session's snapshot in the staging area: ./layout (+ ./pane_contents/).
 stage_session() {
-	local session="$1" layout_file="$2"
+	local session="$1" layout_file="$(snapshot_layout_file "save")"
 	rm -rf "$(persist_dir)/save"
 	mkdir -p "$(persist_dir)/save"
+	local FAILED_CALLS="$(persist_dir)/save/failed_calls"
 
 	if is_session_grouped "$session"; then
 		# grouped sessions share the original session's layout, so we only
@@ -293,40 +316,73 @@ stage_session() {
 	fi
 }
 
-# Compares the staged layout with the panes tmux lists now, after everything was
-# staged. A server that still answers here also answered every earlier call, so a
-# match means that nothing is missing, pane contents included.
-# Returns 0 when complete, 1 when the session's panes or windows changed in the
-# meantime, 2 when the session can't be listed (it or the server is gone).
-check_staged_session() {
-	local session="$1" layout_file="$2"
-	local panes window_index pane_index name saved_name
-	panes="$(tmux list-panes -s -t "$session:" -F "#{window_index}${d}#{pane_index}${d}#{session_name}" 2>/dev/null)" || return 2
-	[ -n "$panes" ] || return 2
-	# With the session gone, tmux may have picked another one with a similar name.
-	while IFS=$d read -r window_index pane_index name; do
-		[ "$name" = "$session" ] || return 2
+# One line per pane: ids, position, and what identifies the session (its id and
+# creation time, the server's pid, its name). Fails unless the session is there under
+# exactly this name: with it gone, tmux may pick another one with a similar name.
+list_live_panes() {
+	local panes pane
+	panes="$(tmux list-panes -s -t "$1:" -F "#{pane_id}${d}#{window_id}${d}#{window_index}${d}#{pane_index}${d}#{session_id} #{session_created} #{pid}${d}#{session_name}" 2>/dev/null)" || return
+	while IFS= read -r pane; do
+		[ "${pane#*"$d"*"$d"*"$d"*"$d"*"$d"}" = "$1" ] || return
 	done <<< "$panes"
+	printf '%s\n' "$panes"
+}
 
-	if is_session_grouped "$session"; then
-		awk -F'\t' '$1 == "grouped_session" && $3 != "" && $5 ~ /^:[0-9]+$/ { found = 1 }
-			END { exit !found }' "$layout_file" 2>/dev/null || return 2
-		return 0
-	fi
+# True if a call for the staged snapshot failed. Calls for a pane or window that is no
+# longer among the live ones ($1) don't count: it closed in the meantime.
+staging_failed() {
+	local live="$1" id
+	while IFS= read -r id; do
+		[[ "$id" == "-" || "$d${live//$'\n'/$d}$d" == *"$d$id$d"* ]] && return
+	done 2>/dev/null < "$(persist_dir)/save/failed_calls"
+	return 1
+}
 
+# Prints what the staged layout has: "grouped", or its panes and windows by index.
+# Fails if it is no usable layout of session $1.
+staged_layout() {
+	local saved_name
 	# The dump functions read names without -r, which drops backslashes.
-	IFS=$d read saved_name <<< "$session"
-	[ "$(printf '%s\n' "$panes" |
-		awk -F'\t' '{ print "pane", $1, $2 } !seen[$1]++ { print "window", $1 }' | sort)" = \
-	"$(SAVED_NAME="$saved_name" awk -F'\t' '
-		$2 "" != ENVIRON["SAVED_NAME"] "" { next }
-		$1 == "pane" { print "pane", $3, $6 }
-		$1 == "window" { print "window", $3 }' "$layout_file" 2>/dev/null | sort)" ]
+	IFS=$d read saved_name <<< "$1"
+	SAVED_NAME="$saved_name" awk -F'\t' '
+		$1 == "grouped_session" && $3 != "" && $5 ~ /^:[0-9]+$/ { grouped = 1; print "grouped" }
+		$1 == "pane" { pane = 1; print "pane", $3, $6 }
+		$1 == "window" { window = 1; print "window", $3 }
+		($1 == "pane" || $1 == "window") && $2 "" != ENVIRON["SAVED_NAME"] "" { foreign = 1 }
+		END { exit !(grouped || (pane && window && !foreign)) }
+	' "$(snapshot_layout_file "save")"
+}
+
+# Stages the session. Fails if the staged files must not become its snapshot, because
+# the session or the server is gone or was replaced, or because a needed call failed.
+stage_complete_session() {
+	local session="$1" live before identity staged attempt result
+	live="$(list_live_panes "$session")" || return
+	identity="$(cut -f 5 <<< "$live" | head -1)"
+	for attempt in 1 2 3; do
+		before="$live"
+		result=1
+		stage_session "$session"
+		live="$(list_live_panes "$session")" || return
+		[ "$(cut -f 5 <<< "$live" | head -1)" = "$identity" ] || return
+		staging_failed "$live" && continue
+		staged="$(staged_layout "$session")" || continue
+		result=0
+		# If panes or windows were opened, closed or moved in the meantime, try again.
+		# A session where that never stops is saved as it was staged last.
+		[ "$live" = "$before" ] || continue
+		[ "$staged" = "grouped" ] && break
+		[ "$(sort <<< "$staged")" = "$(awk -F'\t' '{ print "pane", $3, $4 }
+			!seen[$3]++ { print "window", $3 }' <<< "$live" | sort)" ] && break
+	done
+	rm -f "$(persist_dir)/save/failed_calls"
+	return "$result"
 }
 
 # Saves one session as a single snapshot file, "<session>_<timestamp>.tgz",
-# bundling its layout and (when enabled) its pane contents. Fails if the session was
-# not saved, except when "all" skips an unnamed one: the user asked for that.
+# bundling its layout and (when enabled) its pane contents. Leaves the staging area to
+# save_or_note. Returns 0 only if the session has a snapshot of this moment, and
+# $SKIPPED_STATUS if the user chose not to save it.
 save_session() {
 	local session="$1"
 
@@ -338,107 +394,79 @@ save_session() {
 	# risk (see is_session_unnamed, variables.sh).
 	if [ "$(get_tmux_option "$save_unnamed_option" "$default_save_unnamed")" != "on" ] \
 		&& is_session_unnamed "$session"; then
-		# Never silent when there's an actual chance of being seen: the narrow
-		# residual case is_session_unnamed() can't rule out (the name
-		# coincidentally matches this session's own hidden id counter) still
-		# deserves a chance to be noticed and corrected - rename the session,
-		# or set @persist-save-unnamed on. Warned only once per session (a
-		# session-scoped option, not a file - it goes away on its own when
-		# the session closes) so a long-lived throwaway session doesn't
-		# re-nag on every detach/close - but only once the warning actually
-		# had a client to show up in: display-message needs SOME client
-		# attached somewhere on the server, `-t` or not, and a fully headless
-		# auto-save (no client attached anywhere) has none. Not marking
-		# "warned" on that failure means the next save attempt - possibly
-		# with a real client attached - gets another chance to actually show
-		# it, instead of the warning being silently lost to a save cycle
-		# nobody could have seen it in anyway.
-		# An unnamed session's name is its id. As a target, the bare number could
-		# mean a window or pane of the current session.
-		local target="\$$session:"
-		if [ "$(tmux show-options -t "$target" -qv "$unnamed_warned_option" 2>/dev/null)" != "1" ]; then
-			if display_message "tmux-persist: skipped saving unnamed session '$session' - set @persist-save-unnamed on to save sessions like this" "" "$target"; then
-				tmux set-option -t "$target" "$unnamed_warned_option" 1 2>/dev/null
-			fi
-		fi
-		[ "$SAVE_ALL" = "true" ]
-		return
+		return "$SKIPPED_STATUS"
 	fi
-
-	local layout_file="$(snapshot_layout_file "save")"
-
-	session_name_has_newline_or_tab "$session" && return 1
 
 	# The staged files must be private, but the hook below gets the user's own umask.
 	local user_umask="$(umask)"
 	umask 077
-	# Start over if a pane or window was opened or closed while it was being listed.
-	local attempt staged
-	for attempt in 1 2 3; do
-		stage_session "$session" "$layout_file"
-		check_staged_session "$session" "$layout_file"
-		staged=$?
-		[ "$staged" -eq 1 ] || break
-	done
+	stage_complete_session "$session" || return 1
 	umask "$user_umask"
 
-	# Interrupted (e.g. the server is shutting down): keep the previous snapshot.
-	if [ "$staged" -ne 0 ]; then
-		rm -rf "$(persist_dir)/save"
-		return 1
-	fi
-
-	# Again, now that everything is listed: a forged line of the expected type
-	# passes the checks in dump_panes and dump_windows.
-	if session_name_has_newline_or_tab "$session"; then
-		rm -rf "$(persist_dir)/save"
-		return 1
-	fi
-
-	execute_hook "post-save-layout" "$layout_file"
+	execute_hook "post-save-layout" "$(snapshot_layout_file "save")"
 
 	snapshot_create "$session"
-	local created=$?
-
-	# remove the whole staging tree, not just its files
-	rm -rf "$(persist_dir)/save"
-	return "$created"
 }
 
-# Sessions that were requested but not saved, as "'a', 'b'".
-NOT_SAVED=""
-add_not_saved() {
-	# tmux up to 3.1 allows newlines and tabs in names
-	NOT_SAVED+="${NOT_SAVED:+, }'${1//[$'\n\t']/ }'"
+SAVED_STATUS=42
+SKIPPED_STATUS=43
+NOT_SAVED=""          # for the message
+SKIPPED=""            # same, for sessions that "all" left out
+UNSAVED_SESSIONS=()
+
+# Saves a session and notes the outcome. In a subshell, so that a user hook that exits
+# ends only that. It then never reaches the exit here, so it counts as not saved,
+# whatever its own status is.
+save_or_note() {
+	local session="$1" shown status
+	( save_session "$session"; status=$?; [ "$status" -ne 0 ] || status="$SAVED_STATUS"; exit "$status" )
+	status=$?
+	rm -rf "$(persist_dir)/save"
+	[ "$status" -eq "$SAVED_STATUS" ] && return
+	shown="'${session//[$'\n\t']/ }'"   # tmux up to 3.1 allows newlines and tabs in names
+	if [ "$status" -ne "$SKIPPED_STATUS" ]; then
+		UNSAVED_SESSIONS+=("$session")
+		NOT_SAVED+="${NOT_SAVED:+, }$shown"
+	elif [ "$SAVE_ALL" = "true" ]; then
+		SKIPPED+="${SKIPPED:+, }$shown"
+	else
+		NOT_SAVED="$shown (unnamed, and $save_unnamed_option is off)"
+	fi
 }
 
 save_all() {
-	# Nothing to save (e.g. invoked with no attached client and no session arg).
-	[ "$SAVE_ALL" = "true" ] || [ -n "$SAVE_SESSION" ] || return
-	ensure_persist_dir
+	local session sessions="$SAVE_SESSION"
+	[ "$SAVE_ALL" != "true" ] || sessions="$(tmux list-sessions -F "#{session_name}" 2>/dev/null)"
+	# e.g. invoked with no attached client and no session arg
+	[ -n "$sessions" ] || { NOT_SAVED="no session found"; return; }
+
 	# Compute grouped-session info. It is needed so that panes/windows belonging
 	# to a grouped session are skipped (they share the original session's
 	# layout). Both are exported so save_session and its subshells can read them.
-	export GROUPED_SESSIONS_DUMP="$(dump_grouped_sessions)"
+	export GROUPED_SESSIONS_DUMP CAPTURE_PANE_CONTENTS
+	if [ "$_PERSIST_DIR_READ" != "true" ] || ! GROUPED_SESSIONS_DUMP="$(dump_grouped_sessions)" ||
+		! CAPTURE_PANE_CONTENTS="$(get_tmux_option "$pane_contents_option" "$default_pane_contents")"; then
+		NOT_SAVED="tmux did not answer"
+		return
+	fi
 	get_grouped_sessions "$GROUPED_SESSIONS_DUMP"
-	export CAPTURE_PANE_CONTENTS="off"
-	capture_pane_contents_option_on && export CAPTURE_PANE_CONTENTS="on"
+	ensure_persist_dir
 
 	if [ "$SAVE_ALL" = "true" ]; then
 		# Used by the auto-save-on-exit hooks: tmux gives no "current session"
 		# on detach, so save every live session to be safe.
-		# In a subshell, so that a user hook that exits can't end the whole save.
 		while IFS= read -r session; do
-			( save_session "$session" ) || add_not_saved "$session"
-		done < <(tmux list-sessions -F "#{session_name}" 2>/dev/null)
+			save_or_note "$session"
+		done <<< "$sessions"
 	else
-		save_session "$SAVE_SESSION" || add_not_saved "$SAVE_SESSION"
+		save_or_note "$SAVE_SESSION"
 	fi
 
-	# Drop snapshots that are now too old, across all sessions.
-	prune_all_old_backups
+	# Drop snapshots that are now too old, but not the ones of a session that could
+	# not be saved: they are all it has.
+	prune_all_old_backups "${UNSAVED_SESSIONS[@]}"
 
-	execute_hook "post-save-all"
+	( execute_hook "post-save-all" )   # a hook that exits must not skip the message
 }
 
 show_output() {
@@ -456,7 +484,7 @@ main() {
 			if [ -n "$NOT_SAVED" ]; then
 				display_message "tmux-persist: not saved: $NOT_SAVED"
 			else
-				display_message "Tmux environment saved!"
+				display_message "Tmux environment saved!${SKIPPED:+ Skipped unnamed: $SKIPPED}"
 			fi
 		fi
 	fi

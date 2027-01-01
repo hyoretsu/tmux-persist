@@ -7,6 +7,8 @@ source "$(dirname "$0")/helpers/test_helpers.sh"
 # A stand-in for tmux, found first in $PATH by the plugin's scripts only.
 #   - Right before the windows of the session in "close" are listed, that session is
 #     killed, so its save is dropped.
+#   - With "no-list", the sessions can't be listed.
+#   - With "slow", the spinner's messages take a while, and "order" gets every message.
 #   - tmux kills a "#()" job when the client that started it exits, so clients that
 #     show a "not saved" message are held.
 BIN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/persist-test-bin.XXXXXX")"
@@ -19,6 +21,15 @@ if [ -e "$BIN_DIR/close" ]; then
 		rm -f "$BIN_DIR/close"
 		"$REAL_TMUX" kill-session -t "\$name"
 	fi
+fi
+if [ -e "$BIN_DIR/no-list" ] && [[ "\$1 \$3" == "list-sessions #{session_name}" ]]; then
+	exit 1
+fi
+if [[ "\$1" == display-message ]] && [ -e "$BIN_DIR/slow" ]; then
+	[[ "\$*" != *Saving...* ]] || sleep 0.6
+	"$REAL_TMUX" "\$@"
+	echo "\$*" >> "$BIN_DIR/order"
+	exit
 fi
 if [[ "\$1" == display-message && "\$*" == *"not saved"* ]]; then
 	exec "$REAL_TMUX" "\$@" \; run-shell "sleep 0.5"
@@ -46,6 +57,8 @@ pwned()    { \grep -qx "$1" "$BIN_DIR/log"; }
 shown() { { tmuxp show-messages | \grep -v ' command: '; cat "$TEST_PERSIST_DIR"/.ctrl-out.*; } | \grep -F -- "$1"; }
 messages() { shown "$1" | wc -l | tr -d ' '; }
 
+job_done() { ! kill -0 "$1" 2>/dev/null; }
+
 # Runs save.sh with exactly these arguments and sets $status, $saved (new "saved!"
 # messages) and $dropped (the new "not saved" message).
 run_save() { # [args...]
@@ -55,8 +68,16 @@ run_save() { # [args...]
 		printf '%q ' "$PLUGIN_DIR/scripts/save.sh" "$@"
 		printf '\necho $? > %q\n' "$BIN_DIR/status"
 	} > "$BIN_DIR/run"
-	tmuxp run-shell "bash '$BIN_DIR/run'"
-	status="$(cat "$BIN_DIR/status")"
+	rm -f "$BIN_DIR/status"
+	tmuxp run-shell "bash '$BIN_DIR/run'" &
+	local job=$!
+	# A spinner that is never stopped would hold run-shell, and this test, forever.
+	if ! poll_until 30 job_done "$job"; then
+		pkill -KILL -f "$PLUGIN_DIR/scripts/tmux_spinner.sh"
+		kill "$job" 2>/dev/null
+	fi
+	wait "$job" 2>/dev/null
+	status="$(cat "$BIN_DIR/status" 2>/dev/null || echo "none, save.sh did not finish")"
 	saved=$(( $(messages 'environment saved!') - before ))
 	dropped=""
 	# Newest first or last, depending on the tmux version: compare by count.
@@ -112,6 +133,93 @@ if [ "$(id -u)" != 0 ]; then
 	assert_dropped "unwritable folder" work
 fi
 
+# --- a snapshot that can't be written or published completely ---
+# Stand-ins that fail after doing part of the work. They reach run-shell jobs like tmux.
+stand_in() { printf '#!/bin/sh\n%s\n' "$2" > "$BIN_DIR/$1"; chmod +x "$BIN_DIR/$1"; }
+tmuxp set -g @persist-skip-unchanged off
+next_second() { local now="$(date +%s)"; while [ "$(date +%s)" = "$now" ]; do sleep 0.1; done; }
+check_not_published() { # label format command body
+	tmuxp set -g @persist-snapshot-format "$2"
+	run_save work
+	assert_saved "$1: before"
+	local before="$(ls -l "$TEST_PERSIST_DIR")"
+	next_second
+	stand_in "$3" "$4"
+	run_save work
+	rm -f "$BIN_DIR/$3"
+	assert_dropped "$1" work
+	assert_eq "$(ls -l "$TEST_PERSIST_DIR")" "$before" "$1: the previous snapshot stays, and nothing else"
+	next_second
+}
+check_not_published "tar fails"                "together" tar 'echo partial > "$2"; exit 1'
+check_not_published "tar fails, separate"      "separate" tar 'echo partial > "$2"; exit 1'
+check_not_published "the link fails"           "together" ln  'exit 1'
+check_not_published "the link fails, separate" "separate" ln  'exit 1'
+tmuxp set -gu @persist-snapshot-format
+# The last snapshot then has the name that this save would use, and must not pass for it.
+stand_in date 'echo 20200101T000000'
+run_save work
+assert_saved "tar fails in the second of the last save: before"
+before="$(cksum "$TEST_PERSIST_DIR"/work_2020*)"
+stand_in tar 'echo partial > "$2"; exit 1'
+run_save work
+rm -f "$BIN_DIR/tar" "$BIN_DIR/date"
+assert_dropped "tar fails in the second of the last save" work
+assert_eq "$(cksum "$TEST_PERSIST_DIR"/work_2020*)" "$before" "tar fails in the second of the last save: that snapshot stays"
+
+# --- a name that looks like an option ---
+tmuxp new-session -d -s -dash
+run_save all
+assert_saved "name with a dash"
+assert_file "$TEST_PERSIST_DIR/-dash_last" "name with a dash: has a last pointer"
+tmuxp kill-session -t =-dash
+
+# --- a user hook that exits ends only that session's save ---
+for status_of_hook in 0 1; do
+	tmuxp set -g @persist-hook-post-save-layout "f() { \\grep -q \"\$(printf 'window\\tzz\\t')\" \"\$1\" && exit $status_of_hook; }; f"
+	before="$(readlink "$TEST_PERSIST_DIR/work_last") $(readlink "$TEST_PERSIST_DIR/zz_last")"
+	next_second
+	run_save all
+	assert_dropped "hook exits with $status_of_hook, all" zz
+	assert_eq "$(readlink "$TEST_PERSIST_DIR/zz_last")" "${before#* }" "hook exits with $status_of_hook, all: previous snapshot stays"
+	assert_ne "$(readlink "$TEST_PERSIST_DIR/work_last")" "${before% *}" "hook exits with $status_of_hook, all: the others are saved"
+	run_save zz
+	assert_dropped "hook exits with $status_of_hook, single" zz
+	assert_no_file "$TEST_PERSIST_DIR/save" "hook exits with $status_of_hook: no staging files are left"
+done
+tmuxp set -g @persist-hook-post-save-layout 'f() { : > "$1"; }; f'
+before="$(readlink "$TEST_PERSIST_DIR/work_last")"
+run_save work
+assert_dropped "hook empties the layout" work
+assert_eq "$(readlink "$TEST_PERSIST_DIR/work_last")" "$before" "hook empties the layout: previous snapshot stays"
+tmuxp set -gu @persist-hook-post-save-layout
+tmuxp set -g @persist-hook-post-save-all 'exit 0'
+run_save work
+assert_saved "post-save-all hook exits"
+tmuxp set -gu @persist-hook-post-save-all
+tmuxp set -gu @persist-skip-unchanged
+
+# --- the sessions can't be listed ---
+: > "$BIN_DIR/no-list"
+run_save all
+rm -f "$BIN_DIR/no-list"
+assert_eq "$saved" "0" "sessions can't be listed: does not say saved"
+assert_contains "$dropped" "not saved" "sessions can't be listed: says not saved"
+
+# --- the spinner ---
+: > "$BIN_DIR/slow"
+for i in 1 2 3; do   # a message is almost always, but not certainly, under way at the end
+	run_save missing
+	assert_contains "$(tail -1 "$BIN_DIR/order")" "not saved" "the spinner's last message comes before the result ($i)"
+done
+rm -f "$BIN_DIR/slow"
+# TERM may be ignored, and then the spinner ignores it too
+printf '%q work; : > %q\n' "$PLUGIN_DIR/scripts/save.sh" "$BIN_DIR/returned" > "$BIN_DIR/run"
+tmuxp run-shell -b "trap '' TERM; bash '$BIN_DIR/run'"
+returned() { [ -e "$BIN_DIR/returned" ]; }
+poll_until 15 returned
+returned && _ok "TERM ignored: save.sh returns" || { _ko "TERM ignored: save.sh returns"; pkill -KILL -f "$PLUGIN_DIR/scripts/tmux_spinner.sh"; }
+
 # --- names reach display-message, which expands formats: they are shown as they are ---
 poll_payload() { tmuxp display-message -p "#('$BIN_DIR/pwned' $1)" \; run-shell "sleep 0.5" >/dev/null; poll_until 10 pwned "$1"; }
 poll_payload control
@@ -134,6 +242,11 @@ run_save "$unnamed"
 assert_dropped "unnamed session, opted out" "$unnamed"
 run_save all
 assert_saved "all, with an unnamed session opted out"
+assert_ne "$(messages "Skipped unnamed: '$unnamed'")" "0" "all, with an unnamed session opted out: names it"
+before="$(messages persist)$(messages nnamed)$(messages environment)"
+run_save quiet all
+run_save quiet "$unnamed"
+assert_eq "$(messages persist)$(messages nnamed)$(messages environment)" "$before" "quiet, unnamed session opted out: no message"
 
 detach_all_control_clients
 teardown

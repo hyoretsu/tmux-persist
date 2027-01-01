@@ -10,13 +10,13 @@
 #   ..
 #   .. execute commands here
 #   ..
-#   kill $SPINNER_PID # Stops spinner and displays 'End message!' (if not empty)
+#   kill $SPINNER_PID # Stops spinner and displays 'End message!'
 
 MESSAGE="$1"
 END_MESSAGE="$2"
 SPIN='-\|/'
 
-trap "[ -z '$END_MESSAGE' ] || tmux display-message '$END_MESSAGE'; exit" SIGINT SIGTERM
+trap "tmux display-message '$END_MESSAGE'; exit" SIGINT SIGTERM
 
 main() {
 	local i=0

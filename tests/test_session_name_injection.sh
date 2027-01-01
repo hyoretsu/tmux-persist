@@ -269,6 +269,8 @@ if [ -n "$probe" ] && [ "$(name_of "$probe")" = $'a\tb' ]; then
 	panes="$(tmuxp list-panes -t "$id:" -F '#{pane_id}')"
 	new_named $'plain\nplain' >/dev/null
 	new_named $'plain\n' >/dev/null
+	save $'\'plain\n\''
+	assert_eq "$(tar xzOf "$TEST_PERSIST_DIR/plain_last" ./layout | \grep -c $'\tplain\t[0-9]')" "2" "newline and tab: the cut name's snapshot is not replaced"
 	wait_for_hooks
 	assert_eq "$(tmuxp list-panes -t "$id:" -F '#{pane_id}')" "$panes" "newline and tab: name is not cut at the newline"
 	tmuxp kill-session -t "$(newest_id)"

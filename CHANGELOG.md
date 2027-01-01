@@ -9,8 +9,7 @@
   tmux auto-assigned it (a deliberately-named ticket number, port, or year
   looks the same), so nothing is ever silently dropped out of the box.
   Detection compares the name against the session's own internal id (tmux's
-  actual auto-naming formula), and any skip is announced with a one-time
-  message rather than happening silently.
+  actual auto-naming formula), and a manual save names the sessions it skips.
 - Fixes agent CLI session restore for absolute-path launches. When a PATH
   wrapper `exec`s the real binary (e.g. `/usr/bin/claude` →
   `/opt/claude-code/bin/claude`), the save strategy records the absolute path;
@@ -30,11 +29,15 @@
   default one; an existing folder set with `@persist-dir` keeps its permissions.
 - An interrupted save no longer replaces a session's good snapshot. When the tmux
   server shuts down (or the session closes) while a session is being saved, the
-  incomplete save is dropped and the previous snapshot stays. Such a save doesn't
-  delete old snapshots either. Restore skips a missing or 0-byte snapshot
+  incomplete save is dropped and the previous snapshot stays, however old it is.
+  Old snapshots are also kept if tmux can't be asked for the retention settings.
+  Restore skips a missing or 0-byte snapshot
   instead of failing, which could close an auto-restored session immediately.
 - A manual save that could not save a session now names it instead of showing
-  "Tmux environment saved!".
+  "Tmux environment saved!". That includes a snapshot that could not be written
+  completely and a `post-save-layout` hook that calls `exit`.
+- Sessions whose name starts with `-` can now be restored. Before, their
+  snapshots were written but never found again.
 - Sessions named with a number that is also a window of the current session are now
   saved with their own panes.
 - Added `scripts/restore.sh all`, which restores every saved session in one pass,
@@ -58,8 +61,8 @@
   correctly.
 - Restore skips snapshot lines that have no session name (possible with old tmux
   versions) instead of printing errors; the valid sessions still restore.
-- Removed AI coding tool configs and skill libraries from the repository. They
-  were never used by the plugin.
+- Removed personal AI coding tool settings (`.claude/`, `.codex/`, `.copilot/`)
+  and skill libraries (`.agents/`) from the repository. The plugin never used them.
 
 ### v5.1.2, 2026-06-22
 

@@ -62,7 +62,8 @@ autosave_allowed() { # target name
 		"")
 			[ -e "$(last_session_file "$2")" ] || return 0
 			tmux show-hooks -g session-created 2>/dev/null | \grep -qF "restore.sh" || return 0
-			read -r created marks <<< "$(tmux display-message -p -t "$1" "#{session_created} #{@persist-marks}" 2>/dev/null)"
+			# Not with display-message: without the session, that ends the server of tmux 3.2a.
+			read -r created marks <<< "$(tmux list-windows -t "$1" -F "#{session_created} #{@persist-marks}" 2>/dev/null)"
 			# Without the marks nothing tells whether the hook has run already.
 			[ -n "$created" ] && [ "$marks" != "1" ] && [ $(( $(date +%s) - created )) -ge 60 ] ;;
 	esac

@@ -109,7 +109,7 @@ fixture_setup() {
 	tmuxp set -g default-shell /bin/sh
 	tmuxp set -g @persist-save-on-exit off
 	tmuxp set -g automatic-rename off
-	# The sandbox of some machines blocks ps. On Linux pgrep leaves out arguments.
+	# The sandbox of some machines blocks ps.
 	ps -p $$ >/dev/null 2>&1 || tmuxp set -g @persist-save-command-strategy pgrep
 	tmuxp run-shell "echo \$TMUX > '$WORK/tmux'"
 	PLUGIN_TMUX="$(cat "$WORK/tmux")"

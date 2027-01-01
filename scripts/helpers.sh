@@ -388,7 +388,8 @@ snapshot_refresh() { # file
 # confused with "a_b" or "a_20260101T000000.b".
 session_snapshots() {
 	shopt -s nullglob
-	local -a snapshots=( "$(persist_dir)/$(_sanitize_session_for_path "$1")_"????????T??????.{tgz,txt} )
+	local prefix="$(persist_dir)/$(_sanitize_session_for_path "$1")_"
+	local -a snapshots=( "$prefix"????????T??????.tgz "$prefix"????????T??????.txt )
 	[ "${#snapshots[@]}" -eq 0 ] || printf '%s\n' "${snapshots[@]}" | sort -r
 }
 

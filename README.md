@@ -76,7 +76,7 @@ Optional:
 - [restoring AI agent CLI sessions](docs/restoring_agent_sessions.md) (`claude`, `codex`, `copilot`, `cursor-agent`, `agy`, `gemini`, `opencode`)
 - [restoring a previously saved environment](docs/restoring_previously_saved_environment.md)
 
-Requirements / dependencies: `tmux 1.9` or higher, `bash`.
+Requirements / dependencies: `tmux 3.2` or higher, `bash`.
 
 Tested and working on Linux, OSX and Cygwin.
 
@@ -139,15 +139,15 @@ You should now be able to use the plugin.
   refreshed instead, so frequent auto-saves on detach don't pile up duplicates.
   Disable with `set -g @persist-skip-unchanged 'off'` to always write a new
   snapshot.
-- Unnamed sessions are saved like any other, by default - even though tmux
-  gives a session started without a name (plain `tmux` / `tmux new`) a numeric
-  name (`0`, `1`, …) that won't match anything on restore, a session can also
-  be deliberately named something that happens to look numeric (a ticket
-  number, a port, a year), and there's no way to always tell the two apart.
-  Opt out with `set -g @persist-save-unnamed 'off'` to skip genuinely-unnamed
-  sessions and avoid littering the persist dir with `8_last` snapshots - a
-  message is shown if a skip ever turns out to be a real, deliberately-named
-  session.
+- Unnamed sessions are saved like any other, by default. tmux names a session
+  started without a name (plain `tmux` / `tmux new`) with a number (`0`, `1`,
+  …). The numbers start over with each server, so after a restart plain `tmux`
+  creates session `0` and the snapshot saved as `0` is restored into it. Opt out
+  with `set -g @persist-save-unnamed 'off'` to skip unnamed sessions and avoid
+  littering the persist dir with `8_last` snapshots. A session you named with a
+  number yourself is skipped too if that number is also tmux's internal id for
+  it, e.g. `tmux new -s 0` as the first session: tmux has no way to tell the two
+  apart. A manual save names the sessions it skips, automatic saves don't.
 - Each snapshot bundles its layout and pane contents in one file by default.
   Store them apart with `set -g @persist-snapshot-format 'separate'`. See
   [restoring pane contents](docs/restoring_pane_contents.md) for what a snapshot

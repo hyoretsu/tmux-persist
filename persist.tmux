@@ -123,14 +123,16 @@ warn_legacy_options() {
 
 main() {
 	warn_legacy_options
+	# On an unsupported tmux too: the keys then show why nothing is saved or restored.
 	set_save_bindings
 	set_restore_bindings
+	"$CURRENT_DIR/scripts/check_tmux_version.sh" "$SUPPORTED_VERSION" || return 0
 	set_default_strategies
 	set_script_path_options
 	set_save_on_exit_hooks
 	set_auto_restore_hook
 	migrate_legacy_snapshots
-	prune_all_old_backups
+	read_retention && prune_all_old_backups
 	restore_existing_sessions_once
 	return 0
 }

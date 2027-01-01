@@ -584,12 +584,11 @@ _saved_session_pane_count() {
 }
 
 # Restores every saved session in one pass (see all_saved_session_names).
-# Deliberately does not restore which pane/window has focus (the three
-# calls restore_one_session makes after restore_structure): "the" active
-# pane/window doesn't have a coherent meaning across many sessions restored
-# in one bulk pass, and those calls need a real attached client, which
-# typically doesn't exist yet at the trigger points this mode is for (tmux
-# startup, a scheduled job, tmux-continuum's boot-restore).
+# Which pane/window has focus (the three calls restore_one_session makes after
+# restore_structure) is restored at the end, for all sessions: those calls need a
+# real attached client, which typically doesn't exist yet at the trigger points
+# this mode is for (tmux startup, a scheduled job, tmux-continuum's
+# boot-restore). Without one, it waits until a client attaches.
 #
 # A `tmux kill-server` used to recreate a bulk-restore source session returns
 # before the server finishes reaping child panes (measured ~33ms/pane), so a
@@ -738,7 +737,7 @@ restore_focus_for_all_saved_sessions() {
 }
 
 main() {
-	supported_tmux_version_ok || return
+	supported_tmux_version_ok || return 0   # or tmux covers the message with "returned 1"
 	if [ "$RESTORE_DEFERRED_FOCUS" = "true" ]; then
 		restore_focus_for_all_saved_sessions
 	elif [ "$RESTORE_ALL" = "true" ]; then

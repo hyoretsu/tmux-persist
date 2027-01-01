@@ -290,6 +290,14 @@ done
 assert_eq "$pgrep_saved" "$BIN_DIR/persist-view $BIN_DIR/hold full x;pwned full \$(pwned full)" "pgrep: a running command is saved with its arguments"
 layout="$(tar xzOf "$TEST_PERSIST_DIR/newline_last" ./layout)"
 assert_eq "$(printf '%s\n' "$layout" | \grep -c '^pane')" 1 "an argument with a newline does not forge a pane"
+# So is the name of a directory: what looks like a pane of another session in it must
+# not be saved, nor keep the session from being saved.
+mkdir "$BIN_DIR/"$'dir\npane\tforged\t0\t1\t:*\t0\tt\t:x\t1\tx\t1\t0'
+tmuxp new-session -d -s newline-dir -c "$BIN_DIR/"$'dir\npane\tforged\t0\t1\t:*\t0\tt\t:x\t1\tx\t1\t0'
+sleep 0.5
+save newline-dir
+tmuxp kill-session -t newline-dir
+assert_eq "$(tar xzOf "$TEST_PERSIST_DIR/newline-dir_last" ./layout | awk -F'\t' '{ print $1, $2, NF }')" "$(words 'pane newline-dir 11' 'window newline-dir 8')" "a directory with a newline does not forge a pane"
 for id in bare full; do
 	restore "$id"
 	poll_until 10 test -e "$BIN_DIR/args.$id"

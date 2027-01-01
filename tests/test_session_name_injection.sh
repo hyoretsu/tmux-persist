@@ -11,7 +11,7 @@ for locale in en_US.UTF-8 C.UTF-8; do
 done
 
 # Every payload calls "pwned <id>", found through $PATH and logging its argument.
-# Some tmux versions rewrite or reject ".", ":" or "$x" in session names, so a
+# tmux rewrites or rejects ".", ":" or "$x" in session names, so a
 # payload holding a marker path could fail to run for unrelated reasons.
 BIN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/persist-test-bin.XXXXXX")"
 PWNED_LOG="$BIN_DIR/log"
@@ -134,6 +134,10 @@ victim="$(new_named victim)"
 panes="$(tmuxp list-panes -t "$victim:" -F '#{pane_id}')"
 id="$(new_named "$victim")"
 save all
+# save.sh skips such a name, because tmux would list the other session for it. An
+# older version saved that session under it, which this link imitates.
+assert_no_file "$TEST_PERSIST_DIR/${victim}_last" "id-like name: the other session is not saved under it"
+ln -s "$(readlink "$TEST_PERSIST_DIR/victim_last")" "$TEST_PERSIST_DIR/${victim}_last"
 tmuxp kill-session -t "$(id_of "$victim")"
 new_named "$victim" >/dev/null
 wait_for_hooks

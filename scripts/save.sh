@@ -399,12 +399,6 @@ stage_complete_session() {
 	return "$result"
 }
 
-# Prints the session's state. Fails if the session is gone, also if another server has
-# one with the same id now.
-live_state() {
-	[ "$(tmux display-message -p "#{pid}" 2>/dev/null)" = "$SERVER_PID" ] && session_state "$SAVE_TARGET"
-}
-
 # Whether the state $1 lets this save go ahead: 0, 3 if an automatic save has to skip
 # the session, or 4 if a running restore keeps a manual one away.
 state_allows_save() {
@@ -418,7 +412,7 @@ state_allows_save() {
 # The last check of a save: 2 if the state has changed since the session was staged.
 state_still_allows_save() {
 	local now
-	now="$(live_state)" || return 1
+	now="$(session_state "$SAVE_TARGET")" || return 1
 	state_allows_save "$now" || return
 	[ "$now" = "$state" ] || return 2
 }
@@ -443,7 +437,7 @@ save_session() {
 	local user_umask="$(umask)"
 
 	for attempt in 1 2 3; do
-		state="$(live_state)" || return 1
+		state="$(session_state "$SAVE_TARGET")" || return 1
 		name="$(session_name_by_id "${SAVE_TARGET%:}")" || return 1
 		if [ "$name" != "$session" ]; then
 			session="$name"

@@ -5,11 +5,17 @@
 #   done-<epoch>             a restore created panes here and finished then
 #   done                     nothing pending
 # A <target> is a session target that ends in ":".
+#
+# If the caller sets SERVER_PID, a session on any other server counts as gone: it can
+# have the same id. The pid is checked in the same tmux command as the state.
 
 # Prints the state, or nothing if it is unset. Fails if the session is gone.
 session_state() { # target
-	# "show-options -q" alone succeeds without the session.
-	tmux has-session -t "$1" \; show-options -qv -t "$1" @persist-session 2>/dev/null
+	local answer
+	# "display-message" alone succeeds without the session.
+	answer="$(tmux has-session -t "$1" \; display-message -p -t "$1" "#{pid} #{@persist-session}" 2>/dev/null)" || return 1
+	[ "${answer%% *}" = "${SERVER_PID-${answer%% *}}" ] || return 1
+	printf '%s\n' "${answer#* }"
 }
 
 # Changes the state only if it is the expected one (empty: unset). tmux runs the
@@ -18,7 +24,8 @@ session_state_set() { # target expected new
 	# By id, because tmux parses the command and a name can have quotes.
 	local id="$(tmux display-message -p -t "$1" "#{session_id}" 2>/dev/null)"
 	[ -n "$id" ] || return
-	local condition="#{==:#{@persist-session},$2}"
+	local pid="#{pid}"
+	local condition="#{&&:#{==:#{pid},${SERVER_PID-$pid}},#{==:#{@persist-session},$2}}"
 	local change="set-option -t '$id:' @persist-session '$3' ; display-message -p changed"
 	[ "$(tmux if-shell -F -t "$id:" "$condition" "$change" 2>/dev/null)" = "changed" ]
 }

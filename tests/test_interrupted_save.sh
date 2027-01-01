@@ -315,12 +315,13 @@ assert_no_file "$old" "pruning: the other sessions are pruned"
 
 # --- the server is replaced during the save, by one where a session has the same id ---
 # Prints the code for an action. The new server has the default retention of 7 days.
-replace_server() { # id new-name
+replace_server() { # id new-name [state of the new session]
 	cat <<-EOF
 	tmux kill-server
 	for i in {1..100}; do tmux -f /dev/null new-session -d -s other 2>/dev/null && break; /bin/sleep 0.1; done
 	for ((i = 1; i < ${1#?}; i++)); do tmux new-session -d -s next; tmux kill-session -t next; done
 	tmux new-session -d -s '$2'
+	[ -z '$3' ] || tmux set-option -t '$2:' @persist-session '$3'
 	tmux list-sessions -F '#{session_id} #{session_name}' > '$BIN_DIR/sessions'
 	tmux set -g @persist-dir '$TEST_PERSIST_DIR'
 	: > '$BIN_DIR/calls'
@@ -405,6 +406,60 @@ check_replaced "replaced before its turn, same name"   second   turn   quiet all
 check_replaced "replaced before its turn, other name"  intruder turn   quiet all
 check_replaced "replaced in the hook, quiet save"      second   hook   quiet second
 check_replaced "replaced in the hook, manual save"     second   hook   second
+
+# The same right before a call that reads or changes the session's state, however many
+# calls that takes: a check of the server in an earlier call is too early.
+#   read         for the last check, after everything is staged
+#   done         after the snapshot is published
+#   unfinished   after the message that the restore was interrupted
+check_state_replaced() { # label new-name moment state save-arguments...
+	local label="$1" new_name="$2" moment="$3" old_state="$4" id before now replace
+	shift 4
+	_kill_test_server_and_wait
+	tmuxp -f /dev/null new-session -d -s first
+	tmuxp set -g @persist-dir "$TEST_PERSIST_DIR"
+	tmuxp set -g @persist-save-command-strategy pgrep
+	tmuxp new-session -d -s second
+	round=$((round + 1))
+	show second: "SECOND_$round"
+	save second
+	assert_contains "$(contents second 0.0)" "SECOND_$round" "$label: has a snapshot"
+	show second: "MORE_$round"
+	before="$(state | \grep -vE '^second_[0-9]+T')"
+	next_second
+	id="$(id_of second)"
+	[ -z "$old_state" ] || tmuxp set-option -t "$id:" @persist-session "$old_state"
+	replace="$(replace_server "$id" "$new_name" "$old_state")"
+	rm -f "$BIN_DIR/sessions"
+	case "$moment" in
+		read)   # armed by the hook, because the state is read at the start as well
+			arm '*@persist-session*' "$replace"
+			mv "$BIN_DIR/armed" "$BIN_DIR/later"
+			tmuxp set -g @persist-hook-post-save-layout "/bin/mv '$BIN_DIR/later' '$BIN_DIR/armed'; :" ;;
+		done) arm '*set*@persist-session*done*' "$replace" ;;
+		unfinished)
+			arm '*set*@persist-session*unfinished*' "$replace"
+			attach_control_client second ;;
+	esac
+	save_outside "$@" > /dev/null
+	detach_all_control_clients
+	fired "$label"
+	assert_file "$BIN_DIR/sessions" "$label: the server was replaced"
+	assert_same_id "$id" "$new_name" "$label"
+	assert_eq "$(tmuxp show-options -qv -t "$id:" @persist-session)" "$old_state" "$label: the new session's state is not changed"
+	if [ "$moment" = done ]; then
+		assert_contains "$(contents second 0.0)" "MORE_$round" "$label: the snapshot was published before"
+	else
+		now="$(state | \grep -vE '^second_[0-9]+T')"
+		assert_eq "$now" "$before" "$label: the latest snapshot is unchanged"
+	fi
+}
+interrupted="restoring-$(sh -c 'echo $$')-$(date +%s)"   # of a process that has ended
+check_state_replaced "replaced before the last look at the state" second read "" second
+check_state_replaced "replaced before the state is set to done, same name" second done "" second
+check_state_replaced "replaced before the state is set to done, other name" stranger done "" second
+check_state_replaced "replaced before the state is set to unfinished, same name" second unfinished "$interrupted" quiet second
+check_state_replaced "replaced before the state is set to unfinished, other name" stranger unfinished "$interrupted" quiet second
 
 teardown
 assert_no_file "$BIN_DIR/recursion" "the stand-in was never nested"

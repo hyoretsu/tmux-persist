@@ -6,6 +6,7 @@ source "$CURRENT_DIR/variables.sh"
 source "$CURRENT_DIR/helpers.sh"
 source "$CURRENT_DIR/process_restore_helpers.sh"
 source "$CURRENT_DIR/spinner_helpers.sh"
+source "$CURRENT_DIR/state_helpers.sh"
 
 # delimiter
 d=$'\t'

@@ -52,8 +52,9 @@ state() {
 		echo "$f $(readlink "$f") $([ -f "$f" ] && cksum < "$f")"
 	done )
 }
-assert_unchanged() { # state-before label
-	[ "$1" = "$(state)" ] && _ok "$2" || { _ko "$2"; diff <(echo "$1") <(state); }
+assert_unchanged() { # state-before label [session whose files may change]
+	local now="$(state | \grep -v "^${3:-/}_")"
+	[ "$1" = "$now" ] && _ok "$2" || { _ko "$2"; diff <(echo "$1") <(echo "$now"); }
 }
 layout()    { tar xzOf "$TEST_PERSIST_DIR/$1_last" ./layout 2>/dev/null; }
 count()     { layout "$1" | \grep -c "^$2"; }
@@ -304,26 +305,73 @@ assert_file "$last" "pruning: a dropped save keeps the session's old snapshot"
 assert_file "$TEST_PERSIST_DIR/old_last" "pruning: a dropped save keeps its last pointer"
 assert_no_file "$old" "pruning: the other sessions are pruned"
 
-# --- the server is replaced during the save, with a session of the same name and id ---
+# --- the server is replaced during the save, by one where a session has the same id ---
+# Prints the code for an action. The new server has the default retention of 7 days.
+replace_server() { # id new-name
+	cat <<-EOF
+	tmux kill-server
+	for i in {1..100}; do tmux -f /dev/null new-session -d -s other 2>/dev/null && break; /bin/sleep 0.1; done
+	for ((i = 1; i < ${1#?}; i++)); do tmux new-session -d -s next; tmux kill-session -t next; done
+	tmux new-session -d -s '$2'
+	tmux list-sessions -F '#{session_id} #{session_name}' > '$BIN_DIR/sessions'
+	tmux set -g @persist-dir '$TEST_PERSIST_DIR'
+	EOF
+}
+assert_same_id() { # id new-name label
+	assert_eq "$(\grep " $2\$" "$BIN_DIR/sessions")" "$1 $2" "$3: the new session has the old one's id"
+}
+id_of() { tmuxp list-sessions -F '#{session_name} #{session_id}' | sed -n "s/^$1 //p"; }
+
 tmuxp new-session -d -s again
 show again: IMPORTANT
 save again
-# The new server has the default retention of 7 days.
 tmuxp set -g @persist-delete-backup-after 365
 touch_days_ago 30 "$TEST_PERSIST_DIR/$(readlink "$TEST_PERSIST_DIR/zz_last")"
 before="$(state)"
 next_second
-again_id="$(tmuxp list-sessions -F '#{session_name} #{session_id}' | sed -n 's/^again //p')"
-arm "list-windows -t $(target again) -F window*" "tmux \"\$@\"; tmux kill-server
-	for i in {1..100}; do tmux -f /dev/null new-session -d -s first 2>/dev/null && break; /bin/sleep 0.1; done
-	for ((i = 1; i < ${again_id#?}; i++)); do tmux new-session -d -s next; tmux kill-session -t next; done
-	tmux new-session -d -s again
-	tmux list-sessions -F '#{session_id} #{session_name}' > '$BIN_DIR/sessions'
-	tmux set -g @persist-dir '$TEST_PERSIST_DIR'; exit"
+id="$(id_of again)"
+arm "list-windows -t $(target again) -F window*" "tmux \"\$@\"; $(replace_server "$id" again); exit"
 save_outside again
 fired "server is replaced"
-assert_eq "$(\grep ' again$' "$BIN_DIR/sessions")" "$again_id again" "server is replaced: the new session has the old one's id"
+assert_same_id "$id" again "server is replaced"
 assert_unchanged "$before" "server is replaced: nothing in the persist dir changed"
+
+# The same before the save has asked for the session's panes: after the name was looked
+# up, or before the turn of a later session of "all". Nobody asked for what has the id now.
+check_replaced() { # label new-name save-argument pattern
+	local label="$1" id before first
+	_kill_test_server_and_wait
+	tmuxp -f /dev/null new-session -d -s first
+	tmuxp set -g @persist-dir "$TEST_PERSIST_DIR"
+	tmuxp set -g @persist-save-command-strategy pgrep
+	tmuxp set -g @persist-delete-backup-after 365
+	tmuxp new-session -d -s second
+	round=$((round + 1))
+	show first: "FIRST_$round"
+	show second: "SECOND_$round"
+	save second
+	assert_contains "$(contents second 0.0)" "SECOND_$round" "$label: has a snapshot"
+	before="$(state | \grep -v '^first_')"
+	first="$(state | \grep '^first_')"
+	next_second
+	id="$(id_of second)"
+	arm "${4:-*-t $(target second)*}" "$(replace_server "$id" "$2")"
+	save_outside "$3"
+	fired "$label"
+	assert_same_id "$id" "$2" "$label"
+	if [ "$3" = all ]; then
+		assert_ne "$(state | \grep '^first_')" "$first" "$label: the session before it is saved"
+	else
+		assert_eq "$(state | \grep '^first_')" "$first" "$label: the other session is not saved"
+	fi
+	assert_unchanged "$before" "$label: nothing else in the persist dir changed" first
+}
+# Other names each time: a session stored before with the same contents is not stored again.
+looked_up='list-sessions -F #{session_grouped}*'
+check_replaced "replaced after the lookup, same name"  second   second "$looked_up"
+check_replaced "replaced after the lookup, other name" stranger second "$looked_up"
+check_replaced "replaced before its turn, same name"   second   all
+check_replaced "replaced before its turn, other name"  intruder all
 
 teardown
 assert_no_file "$BIN_DIR/recursion" "the stand-in was never nested"

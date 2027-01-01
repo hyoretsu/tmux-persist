@@ -39,20 +39,16 @@ get_tmux_option() {
 }
 
 # Ensures a message is displayed for 5 seconds in tmux prompt.
-# Does not override the 'display-time' tmux option. Returns whether the
-# message actually landed in tmux's own message log: with zero clients attached
-# anywhere on the server (a real, common state for a headless auto-save),
-# display-message can fail ("no current client") without ever logging
-# anything. This can't be detected from its exit status alone - confirmed
-# empirically that it can print that error to stderr and still exit 0 - so
-# the log is checked directly instead.
+# Does not override the 'display-time' tmux option. Returns whether a client was
+# there to show the message. The exit status of display-message alone does not tell:
+# it can be 0 without any client.
 # $2 (display_duration) is optional.
 # The message is shown literally, so it may contain session names: tmux would
 # otherwise run a "#(cmd)" in it.
 display_message() {
 	local message="${1//\#/##}"
 	message="${message//%/%%}"
-	local display_duration="${2:-5000}"
+	local display_duration="${2:-5000}" status=1
 
 	# saves user-set 'display-time' option
 	local saved_display_time=$(get_tmux_option "display-time" "750")
@@ -61,13 +57,13 @@ display_message() {
 	tmux set-option -gq display-time "$display_duration"
 
 	# displays message
-	tmux display-message "$message" 2>/dev/null
+	local clients="$(tmux list-clients 2>/dev/null)"
+	tmux display-message "$message" 2>/dev/null && [ -n "$clients" ] && status=0
 
 	# restores original 'display-time' value
 	tmux set-option -gq display-time "$saved_display_time"
 
-	# Only up to the first "#" or "%": tmux may log these differently.
-	tmux show-messages 2>/dev/null | \grep -qF -- "${1%%[#%]*}"
+	return "$status"
 }
 
 
@@ -590,7 +586,7 @@ _PERSIST_DIR="$(persist_dir)" && _PERSIST_DIR_READ="true" || _PERSIST_DIR_READ="
 # the same string and share a snapshot.
 _sanitize_session_for_path() {
 	local s="${1//%/%25}"
-	echo "${s//\//%2F}"
+	printf '%s\n' "${s//\//%2F}"   # echo would take a name like "-n" for an option
 }
 
 # Reverses _sanitize_session_for_path, e.g. to recover a real session name
@@ -598,7 +594,7 @@ _sanitize_session_for_path() {
 # (mirrors encoding "%" before "/", so the round trip is exact).
 _unsanitize_session_from_path() {
 	local s="${1//%2F//}"
-	echo "${s//%25/%}"
+	printf '%s\n' "${s//%25/%}"
 }
 
 # Name for a new snapshot file now, e.g. "<persist-dir>/cubari_20260619T182833.tgz".

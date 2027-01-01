@@ -87,6 +87,22 @@
   snapshots were written but never found again.
 - Sessions named with a number that is also a window of the current session are now
   saved with their own panes.
+- Sessions with a `:` in their name, or with a `$` or `=` at the start, can now be
+  saved. A session called `-n` is saved under its own name. Before, its files had none.
+- `save.sh <name>` only saves the session with exactly this name. Before, `save.sh fo`
+  could store the panes of `foo` under the name `fo`. If there is no such session,
+  nothing is saved, and a manual save shows `no session named <name>`.
+- `save.sh` and `restore.sh` accept `--` before a session name. What follows is always
+  a name: `save.sh quiet -- all` saves only the session called `all`.
+- A session that is renamed while it is being saved is saved under its new name. Before,
+  it was not saved at that moment.
+- Saves no longer need a UTF-8 locale, e.g. when a scheduled job runs `save.sh`. Before,
+  nothing was saved without one. Commands with letters like `é` are then saved correctly
+  on macOS too, if `C.UTF-8` or `en_US.UTF-8` is installed.
+- The [snippets that save when a shell exits](docs/auto_save_and_restore.md) now save
+  the shell's own session, also when your terminal shows another one or none is
+  attached. Copy them again to get this: the old ones work as before, except in a
+  session called `--`, which they no longer save.
 - Added `scripts/restore.sh all`, which restores every saved session in one pass,
   e.g. after losing the whole tmux server. A session that comes back with panes
   missing, because the old server was still shutting down, is retried; sessions

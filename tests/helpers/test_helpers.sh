@@ -14,7 +14,46 @@ TESTS_FAILED=0
 TEST_SOCKET="persist-test-$$"
 TEST_PERSIST_DIR=""
 
-tmuxp() { tmux -L "$TEST_SOCKET" "$@"; }
+# Looked up once, before a test puts a stand-in for tmux first in $PATH: a server
+# started through a stand-in would hand its marker variable to every job.
+TEST_TMUX="$(type -P tmux)"
+if [[ "$TEST_TMUX" == */persist-test* ]] ||
+	{ [ -n "$TEST_TMUX" ] && head -c 2000 "$TEST_TMUX" | LC_ALL=C \grep -q SI_ACTIVE; }; then
+	echo "tmux is a stand-in: $TEST_TMUX" >&2
+	exit 1
+fi
+TEST_SERVER=(-L "$TEST_SOCKET")
+tmuxp() { "$TEST_TMUX" "${TEST_SERVER[@]}" "$@"; }
+
+# Test folders. A path that went wrong must never reach "rm -r": with an empty variable,
+# "$DIR"/* is the root of the disk. So the file ends at once if a folder can't be made,
+# and a folder is removed only if it is certainly one that was made here.
+TEST_TMP="$(cd "${TMPDIR:-/tmp}" && pwd -P)"
+[ -n "$TEST_TMP" ] && [ -d "$TEST_TMP" ] || { echo "no folder for temporary files" >&2; exit 1; }
+
+# Call it as a plain statement: in "$(...)" it could not end the file.
+new_test_folder() { # variable to set
+	local made
+	made="$(mktemp -d "$TEST_TMP/persist-test.XXXXXX")" && is_test_folder "$made" ||
+		{ echo "could not make a test folder (got '$made')" >&2; exit 1; }
+	printf -v "$1" '%s' "$made"
+}
+# A folder of this user that mktemp made for a test, or "persist" in one of restores. The
+# path may lead through links, as $TMPDIR does on macOS, but the folder itself is none.
+is_test_folder() { # path
+	local parent="${1%/*}" name="${1##*/}"
+	[[ "$1" == /* ]] && [ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ] || return 1
+	if [[ "$name" == persist ]]; then
+		[[ "$parent" == */pw.* ]] && is_test_folder "$parent"
+		return
+	fi
+	[[ "$name" =~ ^(persist-test|persist-work|pw)\.[a-zA-Z0-9]{6}$ ]] &&
+		[ "$(cd "$parent/" && pwd -P)" = "$TEST_TMP" ]
+}
+remove_test_folder() { # path
+	is_test_folder "$1" || { echo "not a test folder, so not removed: '$1'" >&2; exit 1; }
+	rm -r "$1" < /dev/null
+}
 
 # Sets a file's mtime to N days in the past, portably across BSD (macOS) and
 # GNU touch/date. GNU's `touch -d "N days ago"` relies on GNU date's flexible
@@ -76,7 +115,7 @@ _kill_test_server_and_wait() {
 }
 
 setup() {
-	TEST_PERSIST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/persist-test.XXXXXX")" || exit 1
+	new_test_folder TEST_PERSIST_DIR
 	_kill_test_server_and_wait
 	# Fresh server that does NOT load the user's tmux config.
 	tmuxp -f /dev/null new-session -d -s _bootstrap
@@ -85,7 +124,7 @@ setup() {
 
 teardown() {
 	_kill_test_server_and_wait
-	[ -n "$TEST_PERSIST_DIR" ] && rm -rf "$TEST_PERSIST_DIR"
+	remove_test_folder "$TEST_PERSIST_DIR"
 	TEST_PERSIST_DIR=""
 	[ -n "${SABOTAGE_SCRIPT:-}" ] && rm -f "$SABOTAGE_SCRIPT"
 }
@@ -319,7 +358,8 @@ detach_control_client() { # pid
 			fd="${rec#*:}"; fd="${fd%%:*}"
 			fifo="${rec##*:}"
 			eval "exec ${fd}>&-" 2>/dev/null
-			kill "$pid" 2>/dev/null
+			# only if it is still a job of this shell, or the pid may be another's by now
+			jobs -rp | \grep -qx "$pid" && kill "$pid" 2>/dev/null
 			wait "$pid" 2>/dev/null
 			rm -f "$fifo"
 		else
@@ -368,7 +408,143 @@ assert_no_file()      { [ ! -e "$1" ] && _ok "$2" || _ko "$2 (exists: $1)"; }
 assert_eq()           { [ "$1" = "$2" ] && _ok "$3" || _ko "$3 (got '$1', want '$2')"; }
 assert_ne()            { [ "$1" != "$2" ] && _ok "$3" || _ko "$3 (both '$1' == '$2')"; }
 
+# --- commands without $TMUX ---
+#
+# Without $TMUX, tmux talks to the default socket, which can be the developer's own
+# server. without_tmux runs a command that way, but only after proving that every
+# "tmux" it can find leads to the test server. When in doubt it ends the test file
+# and deletes nothing. It sends no signals.
+#
+#   setup_without_tmux            starts the test server (instead of setup)
+#   without_tmux <command...>     $WT_STATUS and the file $WT_OUTPUT have the result
+#   teardown_without_tmux         instead of teardown
+WT_DIR=""
+WT_LIMIT=10   # seconds
+WT_READER=/bin/cat
+
+setup_without_tmux() {
+	new_test_folder WT_DIR
+	mkdir "$WT_DIR/bin" "$WT_DIR/t" "$WT_DIR/home" "$WT_DIR/tmp" "$WT_DIR/persist" || exit 1
+	WT_HOME="$WT_DIR/home"
+	WT_TMUX_TMPDIR="$WT_DIR/t"
+	WT_SOCKET="$WT_DIR/s"
+	WT_LOG="$WT_DIR/log"
+	WT_PATH="$WT_DIR/bin:$PATH"
+	WT_TOKEN="$$-$RANDOM$RANDOM$RANDOM"
+	WT_CALLS=0
+	: > "$WT_LOG"
+	TEST_SERVER=(-S "$WT_SOCKET")
+	TEST_PERSIST_DIR="$WT_DIR/persist"
+	write_guard_stand_in "$WT_DIR/bin/tmux" "$TEST_TMUX" "$WT_SOCKET" "$WT_LOG"
+	tmuxp -f /dev/null new-session -d -s _bootstrap
+	tmuxp set -g @persist-dir "$TEST_PERSIST_DIR"
+	tmuxp set -g @persist-test-token "$WT_TOKEN"
+}
+
+# A stand-in for tmux that adds the test socket to every call. It logs one line per
+# call: "call -u ...", "call -- ..." (without -u), "version", "refused ..." or
+# "recursion ...".
+write_guard_stand_in() { # file real-tmux socket log
+	{
+		printf '#!/bin/bash\n'
+		printf 'real=%q\nsocket=%q\nlog=%q\n' "$2" "$3" "$4"
+		cat <<'EOF'
+say() { printf '%s %s\n' "$1" "$all" >> "$log"; }
+printf -v all '%q ' "$@"
+[ -z "$SI_ACTIVE" ] || { say recursion; exit 97; }
+export SI_ACTIVE=1
+refuse() { say refused; echo "stand-in for tmux: refused" >&2; exit 96; }
+[ -n "$socket" ] && [ -S "$socket" ] || refuse
+utf8=--
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-u) utf8=-u; shift ;;
+		-V) say version; exec "$real" -V ;;
+		-S) [ "$2" = "$socket" ] || refuse; shift 2 ;;
+		-*) refuse ;;
+		*) break ;;
+	esac
+done
+say "call $utf8"
+[ "$utf8" = -u ] && exec "$real" -u -S "$socket" "$@"
+exec "$real" -S "$socket" "$@"
+EOF
+	} > "$1"
+	chmod +x "$1"
+}
+
+_wt_stop() { # reason
+	{
+		echo "  FAIL - without_tmux stopped: $1"
+		echo "  Kept: $WT_DIR"
+		echo "  Before you delete it, check that no process from it still runs. Its"
+		echo "  stand-in for tmux keeps such a process away from your own server."
+	} >&2
+	[ -d "$WT_DIR" ] && echo "$1" >> "$WT_DIR/failed"
+	exit 1
+}
+
+_wt_in_main_shell() { [ "$(exec /bin/sh -c 'echo "$PPID"')" = "$$" ]; }
+
+_wt_inside() { # folder
+	local real
+	[ -n "$1" ] && real="$(cd "$1" 2>/dev/null && pwd -P)" && [[ "$real/" == "$WT_DIR/"* ]]
+}
+
+without_tmux() {
+	local found answer end waited=0
+	[ -n "$WT_DIR" ] && [ -d "$WT_DIR" ] && [ ! -e "$WT_DIR/failed" ] || _wt_stop "no test folder, or an earlier call failed"
+	_wt_in_main_shell || _wt_stop "called in a subshell"
+	_wt_inside "$WT_TMUX_TMPDIR" || _wt_stop "TMUX_TMPDIR is not in the test folder"
+	_wt_inside "$WT_HOME" || _wt_stop "HOME is not in the test folder"
+	[ -n "$WT_SOCKET" ] && _wt_inside "$(dirname "$WT_SOCKET")" || _wt_stop "the socket is not in the test folder"
+	[ -S "$WT_SOCKET" ] || _wt_stop "the socket is not a socket"
+	found="$(PATH="$WT_PATH"; hash -r; type -P tmux)"
+	[ "$found" = "$WT_DIR/bin/tmux" ] || _wt_stop "tmux is not the stand-in"
+	[ -n "$WT_TOKEN" ] || _wt_stop "no token"
+	answer="$("$found" -u -S "$WT_SOCKET" show-option -gqv @persist-test-token 2>/dev/null)"
+	[ "$answer" = "$WT_TOKEN" ] || _wt_stop "the test server does not have the token"
+
+	WT_CALLS=$((WT_CALLS + 1))
+	WT_OUTPUT="$WT_DIR/output.$WT_CALLS"
+	WT_STATUS=""
+	end="$WT_DIR/end.$WT_CALLS"
+	# Every process of the command inherits the pipe, so the reader ends after the
+	# last one of them.
+	{
+		/usr/bin/env -i PATH="$WT_PATH" HOME="$WT_HOME" TMUX_TMPDIR="$WT_TMUX_TMPDIR" \
+			TMPDIR="$WT_DIR/tmp" SHELL=/bin/sh TERM=xterm LC_ALL=C \
+			"$@" 9>&1 > "$WT_OUTPUT" 2>&1 < /dev/null
+		echo $? > "$WT_DIR/status.$WT_CALLS"
+	} | { "$WT_READER" > /dev/null && : > "$end"; } &
+	while [ ! -e "$end" ]; do
+		[ "$waited" -lt $((WT_LIMIT * 20)) ] || _wt_stop "timeout: a process of the command still runs, or its end is unknown"
+		sleep 0.05
+		waited=$((waited + 1))
+	done
+	WT_STATUS="$(cat "$WT_DIR/status.$WT_CALLS" 2>/dev/null)"
+	[ -n "$WT_STATUS" ] || _wt_stop "the command did not start"
+	! \grep -q '^recursion' "$WT_LOG" || _wt_stop "a stand-in called a stand-in"
+}
+
+_wt_server_gone() { ! tmuxp list-sessions >/dev/null 2>&1; }
+
+teardown_without_tmux() {
+	local call
+	[ -d "$WT_DIR" ] && [ ! -e "$WT_DIR/failed" ] || _wt_stop "no test folder, or an earlier call failed"
+	for ((call = 1; call <= WT_CALLS; call++)); do
+		[ -e "$WT_DIR/end.$call" ] || _wt_stop "call $call has not ended"
+	done
+	tmuxp kill-server
+	poll_until 10 _wt_server_gone || _wt_stop "the test server still answers"
+	remove_test_folder "$WT_DIR"
+	WT_DIR=""
+	TEST_PERSIST_DIR=""
+	TEST_SERVER=(-L "$TEST_SOCKET")
+}
+
 finish() {
+	[ -z "$WT_DIR" ] || [ ! -e "$WT_DIR/failed" ] || _wt_stop "an earlier call failed"
 	echo "  -> ${TESTS_PASSED} passed, ${TESTS_FAILED} failed"
 	[ "$TESTS_FAILED" -eq 0 ]
 }

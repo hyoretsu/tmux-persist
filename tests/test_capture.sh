@@ -149,6 +149,16 @@ only_cursor_line_goes '$ date
 12:01
 
 $ ' "two times with a blank line between them"
+# grey is ESC[38;5;8m, and ESC[8m hides text
+only_cursor_line_goes "$ count
+Total: 5
+${esc}[38;5;8m ${esc}[0m
+Total: 7
+\$ " "two similar lines with a grey blank one between them"
+only_cursor_line_goes '$ echo hi; echo exit
+hi
+exit
+$ ' "output that ends with exit, prompt below (guard)"
 only_cursor_line_goes '$ draw
 ──────
 │ ✔ │

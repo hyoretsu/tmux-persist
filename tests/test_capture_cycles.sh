@@ -22,7 +22,7 @@ use_shell() { # command
 	poll_until 10 at_prompt
 }
 screen() { echo "$(tmuxp capture-pane -p -S - -t w: 2>/dev/null | sed 's/ *$//')"; }
-at_prompt() { case "$(screen | tail -1)" in '$'|'%'|'❯') ;; *) return 1 ;; esac; }
+at_prompt() { case "$(screen | tail -1)" in '$'|'%'|'❯'|'% '*:[0-9][0-9]) ;; *) return 1 ;; esac; }
 shows() { screen | \grep -qxF -e "$1"; }
 shows_at_prompt() { shows "$1" && at_prompt; }
 
@@ -117,6 +117,99 @@ run 'echo MARK_TWO' MARK_TWO
 cycle
 cycle
 assert_eq "$(count '^MARK_ONE$') $(count '^MARK_TWO$')" "2 1" "work after a restore, 2 more cycles: all output stays (guard)"
+
+# --- a shell that saves while it closes, as in docs/auto_save_and_restore.md ---
+#
+# The cursor is on the empty row below the text then. Above it is the prompt where the
+# shell was closed. bash adds "exit", or "logout" as a login shell, and zsh nothing.
+# "set +m", because without it bash on macOS sometimes prints an error of its own there.
+tmuxp set -g @persist-save-on-exit off
+mkdir "$SHELL_DIR/home" "$SHELL_DIR/zsh-exit"
+own_save="'$PLUGIN_DIR/scripts/save.sh' quiet -- w >/dev/null 2>&1"
+closing_bash() { # PS1 [login]
+	printf "PS1='%s'\nHISTFILE=\nclosing() { set +m; %s; }\ntrap closing EXIT\n" "$1" "$own_save" > "$SHELL_DIR/home/.bash_profile"
+	local options="--noprofile --rcfile '$SHELL_DIR/home/.bash_profile'"
+	[ "$2" != login ] || options=-l
+	use_shell "env HOME='$SHELL_DIR/home' BASH_SILENCE_DEPRECATION_WARNING=1 bash $options"
+}
+closing_zsh() { # PS1 [RPS1]
+	printf "PS1=\$'%s'\nRPS1='%s'\nHISTFILE=\nzshexit() { %s; }\n" "$1" "$2" "$own_save" > "$SHELL_DIR/zsh-exit/.zshrc"
+	use_shell "env ZDOTDIR='$SHELL_DIR/zsh-exit' zsh -d"
+}
+text_saved() { # without a clock on the right
+	echo "$(tar xzOf "$TEST_PERSIST_DIR/w_last" ./pane_contents/pane-w:0.0 2>/dev/null |
+		LC_ALL=C sed "s/$(printf '\033')\[[0-9;?]*[ -\/]*[@-~]//g; s/ *\$//; s/ *[0-9:]\{8\}\$//" | \grep .)"
+}
+is_closed() { ! tmuxp has-session -t =w 2>/dev/null; }
+close_shell() { # key...
+	tmuxp send-keys -t w: "$@"
+	poll_until 15 is_closed || _ko "the shell closes"
+}
+new_from_save() {
+	tmuxp new-session -d -s w -x 80 -y 24
+	restore w
+	poll_until 10 at_prompt
+}
+# The text after the first time must be exactly the given one, and never change.
+closes_4_times() { # label text key...
+	local label="$1" want="$2" i wrong=""; shift 2
+	for i in 1 2 3 4; do
+		[ "$i" = 1 ] || new_from_save
+		close_shell "$@"
+		[ "$(text_saved)" = "$want" ] || wrong="$wrong $i"
+	done
+	assert_eq "$wrong" "" "$label: closes that changed the text"
+	[ -z "$wrong" ] || text_saved | sed 's/^/         /'
+}
+out=$'echo MARK_ONE\nMARK_ONE'
+closing_bash '$ '
+run 'echo MARK_ONE' MARK_ONE
+closes_4_times "bash, Ctrl-d" "\$ $out" C-d
+closing_bash '$ ' login
+run 'echo MARK_ONE' MARK_ONE
+closes_4_times "login bash, Ctrl-d" "\$ $out" C-d
+closing_bash '$ '
+run 'echo MARK_ONE' MARK_ONE
+closes_4_times "bash, exit typed (guard)" "\$ $out" exit Enter
+closing_bash 'work\n❯ '
+run 'echo MARK_ONE' MARK_ONE
+closes_4_times "bash, two-line prompt, Ctrl-d" $'work\n❯ '"$out"$'\nwork' C-d
+if command -v zsh >/dev/null 2>&1; then
+	closing_zsh '%% '
+	run 'echo MARK_ONE' MARK_ONE
+	closes_4_times "zsh, Ctrl-d" "% $out" C-d
+	closing_zsh '%% ' '%*'
+	run 'echo MARK_ONE' MARK_ONE
+	closes_4_times "zsh, clock on the right, Ctrl-d" "% $out" C-d
+	closing_zsh '%% '
+	run 'echo MARK_ONE' MARK_ONE
+	closes_4_times "zsh, exit typed" "% $out" exit Enter
+	closing_zsh 'work\n❯ '
+	run 'echo MARK_ONE' MARK_ONE
+	closes_4_times "zsh, two-line prompt, Ctrl-d (guard)" $'work\n❯ '"$out"$'\nwork' C-d
+	# nothing was run, so the first save can't know that the line is a prompt
+	closing_zsh '%% '
+	close_shell C-d
+	for i in 1 2 3; do new_from_save; close_shell C-d; done
+	lines="$(text_saved | \grep -c .)"
+	[ "$lines" -le 1 ] && within=yes || within="no: $lines"
+	assert_eq "$within" yes "zsh, nothing run, 4 times Ctrl-d: at most one line (guard)"
+fi
+
+# The same picture without a shell that closes: everything is output.
+bash_with '$ '
+start "bash -c 'printf \"%s\n\" out exit; read -r answer; exit'" exit
+assert_eq "$(saved | tail -2)" $'out\nexit' "a script of a shell prints exit: all output stays"
+bash_with '$ '
+tmuxp send-keys -t w: -l "echo out; echo exit; $own_save; echo saved"
+tmuxp send-keys -t w: Enter
+poll_until 15 shows_at_prompt saved
+assert_eq "$(text_saved | tail -2)" $'out\nexit' "a save typed below output that ends with exit: all output stays"
+bash_with '$ '
+tmuxp send-keys -t w: -l "echo one; echo two; $own_save; echo saved"
+tmuxp send-keys -t w: Enter
+poll_until 15 shows_at_prompt saved
+assert_eq "$(text_saved | tail -2)" $'one\ntwo' "a save typed below output: all output stays"
 
 teardown
 remove_test_folder "$SHELL_DIR"

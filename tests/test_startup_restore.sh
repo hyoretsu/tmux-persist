@@ -35,7 +35,7 @@ option_values() {
 		load
 		assert_restored "$label" one two
 		assert_eq "$(restores_begun)" 2 "$label: each session is restored once"
-		assert_eq "$(marker)" 1 "$label: the marker is set"
+		assert_eq "$(marker)" "done" "$label: the marker says that it is done"
 		assert_limit "$label"
 		assert_within_limit "$label"
 		assert_prints_nothing "$label"
@@ -85,6 +85,7 @@ nothing_saved() {
 		assert_eq "$(run_messages -)" "" "$label: there is no message"
 		assert_limit "$label"
 		assert_within_limit "$label"
+		assert_eq "$(marker)" "done" "$label: the marker says that it is done"
 		end_startup_case "$label"
 	done
 }
@@ -109,6 +110,7 @@ names_and_damage() {
 	assert_only_sessions "$label" all quiet "my proj" 7
 	assert_started_once "$label" "${programs[@]}"
 	assert_eq "$(run_messages -)" "" "$label: there is no message"
+	assert_eq "$(marker)" "done" "$label: the marker says that it is done"
 	assert_eq "$(tmuxp list-panes -a -F '#{pane_in_mode}' | sort -u)" 0 "$label: tmux shows no output of the load"
 
 	label="restore.sh all after it"
@@ -179,6 +181,100 @@ killed() {
 	end_startup_case "$label"
 }
 
+# Auto-restore is off. While the first session is restored, a client opens a later one, and
+# automatic saves run: by command, when a client detaches, and when a session closes.
+saved_meanwhile() {
+	local label="during the restore" by last number=0
+	new_server
+	tmuxp set -g @persist-save-on-exit on
+	lone_snapshot a_first
+	two_window_snapshot m_later
+	last="$(last_of m_later)"
+	si_hold first load before 'tmux *new-session*'
+	start_run load "$PLUGIN_DIR/persist.tmux"
+	if held_at first; then
+		assert_eq "$(marker)" 1 "$label: the marker says that the restore runs"
+		tmuxp new-session -d -s m_later -x 80 -y 24
+		for by in "save.sh quiet all" client-detached session-closed; do
+			number=$((number + 1))
+			save_by "$by" "unsaved_$number"
+			assert_eq "$(last_of m_later)" "$last" "$label, $by: the snapshot of the later session stays"
+		done
+		si_go first
+	fi
+	finish_run load
+	assert_started_once "$label" saved_a_first m_later_0 m_later_1
+	assert_eq "$(listing m_later)" "0.0 first 11|1.0 second 01|" "$label: the windows of the later session come back"
+	assert_eq "$(marker)" "done" "$label: the marker says that it is done"
+
+	label="after the restore"
+	tmuxp new-window -d -t "$(id_of unsaved_1):"
+	assert_saves "$label" unsaved_1
+	lone_snapshot opened_later
+	tmuxp new-session -d -s opened_later -x 80 -y 24
+	assert_saves "$label" opened_later
+	si_clock epoch +90
+	tmuxp new-window -d -t "$(id_of m_later):"
+	assert_saves "$label, a minute later" m_later
+	end_startup_case "$label"
+}
+# A new session without a snapshot is saved also now, which proves that the save has run.
+save_by() { # "save.sh quiet all"|hook, new session
+	local hook
+	tmuxp new-session -d -s "$2" -x 80 -y 24
+	case "$1" in
+		save*) run save "$SAVE" quiet all ;;
+		*)
+			hook="$(tmuxp show-hooks -g "$1" | sed -n "s/^$1\(\[0\]\)* //p")"
+			assert_contains "$hook" "save.sh quiet all" "setup: the hook for $1"
+			tmuxp set-hook -g "$1" "${hook%\"}; touch '$WORK/hook-ended'\""
+			if [ "$1" = session-closed ]; then
+				tmuxp new-session -d -s closing -x 80 -y 24
+				tmuxp kill-session -t "$(id_of closing):"
+			else
+				attach_control_client m_later
+				tmuxp detach-client -s "$(id_of m_later):"
+				detach_all_control_clients
+			fi
+			poll_until 20 test -e "$WORK/hook-ended" || _ko "$1: the hook ends"
+			rm -f "$WORK/hook-ended" ;;
+	esac
+	assert_ne "$(last_of "$2")" "" "during the restore, $1: a session without a snapshot is saved"
+}
+
+# With KILL, nothing can say that the restore has ended.
+killed_and_saved() {
+	local label="after a killed restore" first
+	new_server
+	lone_snapshot a_first by_key by_all opened_later
+	si_hold point load before 'tmux *new-session*'
+	start_group load "$PLUGIN_DIR/persist.tmux"
+	if held_at point; then
+		kill_group "$started"
+		finish_children load
+	fi
+	finish_run load
+	assert_eq "$(marker)" 1 "$label: the marker stays as it was"
+	tmuxp new-session -d -s by_key -x 80 -y 24
+	assert_skips "$label" by_key
+	next_second
+	first="$(last_of by_key)"
+	run key "$SAVE" by_key
+	assert_ne "$(last_of by_key)" "$first" "$label: a save by hand stores by_key"
+	tmuxp new-window -d -t "$(id_of by_key):"
+	assert_saves "$label and a save by hand" by_key
+
+	new_idle by_all
+	assert_skips "$label" by_all
+	restore_run all quiet all
+	assert_started_once "$label, restore.sh all" saved_by_all
+	assert_eq "$(marker)" "done" "$label, restore.sh all: the marker says that it is done"
+	tmuxp kill-session -t "$(id_of opened_later):"
+	tmuxp new-session -d -s opened_later -x 80 -y 24
+	assert_saves "$label and restore.sh all" opened_later
+	end_startup_case "$label"
+}
+
 # tmux-continuum with @continuum-restore calls the script in this option. Some users call
 # "restore.sh quiet all" in their config.
 continuum() { local script="$(tmuxp show-options -gqv @resurrect-restore-script-path)"; run "$1" "${script:-no-script}"; }
@@ -205,7 +301,7 @@ other_restores() {
 	before="$(fingerprint)"
 	tmuxp set -g "$OPTION" on
 	load again
-	assert_eq "$(marker)" 1 "$label: the startup restore runs"
+	assert_eq "$(marker)" "done" "$label: the startup restore runs"
 	assert_eq "$(fingerprint)" "$before" "$label: it changes nothing"
 	assert_restored "$label, afterwards" one two
 	end_startup_case "$label"
@@ -230,6 +326,7 @@ other_restores() {
 	start_with_plugin "run-shell '$RESTORE quiet all'"
 	assert_restored "$label" one two
 	assert_eq "$(run_messages -)" "" "$label: there is no message"
+	assert_eq "$(marker)" "" "$label: $MARKER is not set"
 	end_startup_case "$label"
 }
 
@@ -256,6 +353,14 @@ option_off() {
 	assert_eq "$(run_messages load)" "" "$label: there is no message"
 	assert_prints_nothing "$label"
 	assert_not_restored "$label"
+	tmuxp set -g @persist-auto-restore off
+	load again
+	lone_snapshot two
+	tmuxp new-session -d -s two -x 80 -y 24
+	assert_saves "$label, auto-restore off" two
+	assert_eq "$(marker)" "" "$label, auto-restore off: $MARKER is not set"
+	tmuxp set -g @persist-auto-restore on
+	load on
 	tmuxp new-session -d -s one -x 80 -y 24
 	assert_started_once "$label: auto-restore works" saved_one
 	poll_until 10 _is_finished one || _ko "$label: the hook's restore ends"
@@ -265,6 +370,6 @@ _is_finished() { [[ "$(state_of "$1")" == done-* ]]; }
 
 startup_setup
 run_cases option_values which_servers nothing_saved names_and_damage live_sessions \
-	killed other_restores option_off
+	killed saved_meanwhile killed_and_saved other_restores option_off
 restore_teardown
 finish

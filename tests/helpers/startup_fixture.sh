@@ -132,6 +132,7 @@ end_startup_case() { # label
 	si_check "$1"
 }
 
+# "1" while the startup restore runs, "done" after it.
 marker() { tmuxp show-options -gqv "$MARKER"; }
 start_time() { tmuxp display-message -p '#{start_time}'; }
 # Counts the sessions that restores begin with.
@@ -148,6 +149,19 @@ assert_restored() { # label session...
 	assert_only_sessions "$label" "$@"
 	for session in "$@"; do programs+=("saved_$session"); done
 	assert_started_once "$label" "${programs[@]}"
+}
+# Automatic saves skip a session whose restore is still due, and store every other one.
+assert_saves() { # label session
+	local last="$(last_of "$2")"
+	next_second
+	run save "$SAVE" quiet all
+	assert_ne "$(last_of "$2")" "$last" "$1: an automatic save stores $2"
+}
+assert_skips() { # label session
+	local last="$(last_of "$2")"
+	next_second
+	run save "$SAVE" quiet all
+	assert_eq "$(last_of "$2")" "$last" "$1: an automatic save skips $2"
 }
 late_messages() { run_messages "$1" | grep -c "$LATE_TEXT"; } # run
 

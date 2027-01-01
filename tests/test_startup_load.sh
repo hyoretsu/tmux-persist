@@ -25,7 +25,7 @@ no_call_is_answered() {
 			_ok "$label: a time limit is started"
 			# As many polls as in 70 s: only the sleep may end the wait.
 			echo "$started" > "$WORK/fast"
-			poll_until 30 _has_polled 700
+			poll_until 30 _has_polled 700 || _ko "$label: the load has looked 700 times"
 			_ended "$started" && _ko "$label: the load waits" || _ok "$label: the load waits"
 			rm -f "$WORK/fast"
 			end_limit
@@ -81,7 +81,7 @@ two_loads() {
 	rm -f "$WORK/first.ended"
 	assert_eq "$(restores_begun)" 2 "$label: only one of them restores"
 	assert_restored "$label" one two
-	assert_eq "$(marker)" 1 "$label: the marker is set"
+	assert_eq "$(marker)" "done" "$label: the marker says that it is done"
 	end_startup_case "$label"
 }
 
@@ -109,7 +109,7 @@ server_replaced() {
 }
 
 age_limit() {
-	local label age
+	local label age clock
 	for age in 60 59; do
 		label="the server is $age s old"
 		new_server
@@ -117,6 +117,22 @@ age_limit() {
 		si_clock epoch $(($(start_time) + age))
 		load
 		if [ "$age" = 59 ]; then assert_restored "$label" one; else assert_not_restored "$label"; fi
+		end_startup_case "$label"
+	done
+
+	for clock in works fails; do
+		label="the server is 2 minutes old, date $clock"
+		new_server
+		lone_snapshot one
+		# tmux is made to say that it started earlier.
+		cat > "$WORK/earlier" <<-EOF
+			file='$WORK/si/control/out.'\$PPID
+			/usr/bin/sed 's/$(start_time)/$(($(start_time) - 120))/g' "\$file" > "\$file.new" && /bin/mv "\$file.new" "\$file"
+		EOF
+		si_act load after 'tmux *start_time*' "$WORK/earlier"
+		[ "$clock" = works ] || si_fail load 'date*' fail
+		load
+		assert_not_restored "$label"
 		end_startup_case "$label"
 	done
 
@@ -136,7 +152,7 @@ age_limit() {
 
 # The option is turned on while the server runs.
 turned_on_later() {
-	local label="turned on later"
+	local label="turned on later" run
 	new_server off
 	lone_snapshot one
 	attach_control_client _bootstrap
@@ -155,6 +171,40 @@ turned_on_later() {
 	load on
 	assert_not_restored "$label, loaded again"
 	assert_eq "$(late_messages later)$(run_messages off)$(late_messages on)" 00 "$label: the message comes once"
+	detach_all_control_clients
+	end_startup_case "$label"
+
+	# Both loads get the answer to their first call at the same time, then to their second,
+	# and so on. So both have looked before one can note that the message was shown.
+	label="turned on later, two loads at once"
+	new_server off
+	lone_snapshot one
+	attach_control_client _bootstrap
+	load
+	tmuxp set -g "$OPTION" on
+	si_clock epoch +90
+	mkdir "$WORK/steps"
+	cat > "$WORK/step" <<-EOF
+		[ "\$SI_RUN" = first ] && other=second || other=first
+		until [ -e '$WORK/steps/both' ]; do /bin/sleep 0.02; done
+		n=1; while ! /bin/mkdir "$WORK/steps/\$SI_RUN.\$n" 2>/dev/null; do n=\$((n + 1)); done
+		for ((i = 0; i < 250; i++)); do
+			[ -e "$WORK/steps/\$other.\$n" ] && { : > "$WORK/steps/met.\$n"; exit; }
+			kill -0 "\$(cat "$WORK/runs/\$other.pid" 2>/dev/null)" 2>/dev/null || exit 0
+			/bin/sleep 0.02
+		done
+	EOF
+	for run in first second; do
+		si_act "$run" after 'tmux *' "$WORK/step"
+		start_run "$run" "$PLUGIN_DIR/persist.tmux"
+	done
+	: > "$WORK/steps/both"
+	finish_run first
+	finish_run second
+	assert_ne "$(ls "$WORK/steps" | grep -c met)" 0 "$label: they go side by side"
+	remove_own "$WORK/steps"
+	assert_eq $(($(late_messages first) + $(late_messages second))) 1 "$label: the message comes once"
+	assert_not_restored "$label"
 	detach_all_control_clients
 	end_startup_case "$label"
 

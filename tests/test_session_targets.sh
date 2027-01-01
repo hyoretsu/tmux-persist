@@ -143,7 +143,7 @@ during_save() { # label pattern change save-arguments...
 	local label="$1" pattern="$2" change="$3" gate=change reached save
 	shift 3
 	si_hold change save before "$pattern"
-	printf -v RUN_SETUP 'export PATH=%q:$PATH SI_RUN=save' "$SI_DIR/bin"
+	printf -v RUN_SETUP 'umask 027; export PATH=%q:$PATH SI_RUN=save' "$SI_DIR/bin"
 	run_script save.sh "$@" &
 	save=$!
 	RUN_SETUP=""
@@ -208,8 +208,14 @@ assert_renamed() { # label
 }
 label="renamed before the contents are read"
 new_work "$label"
+cat > "$RUN_DIR/hook.sh" <<'HOOK'
+echo "$(umask) $(grep '^pane' "$2" | cut -f 2 | sort -u)" >> "$1"
+HOOK
+tmuxp set -g @persist-hook-post-save-layout "bash '$RUN_DIR/hook.sh' '$RUN_DIR/hook.log'"
 during_save "$label" "$CONTENTS" rename_work quiet work
+tmuxp set -g @persist-hook-post-save-layout ""
 assert_renamed "$label"
+assert_eq "$(cat "$RUN_DIR/hook.log")" "0027 renamed" "$label: the hook of the second attempt runs with the user's umask"
 tmuxp kill-session -t "$work:"
 
 label="renamed during a save of all, before its turn"

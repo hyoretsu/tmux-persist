@@ -282,10 +282,9 @@ is_session_unnamed() {
 #               ./pane_contents/
 #   separate  - "<session>_<timestamp>.txt" (layout) plus a companion
 #               "<session>_<timestamp>_pane_contents.tgz" (pane contents)
-# Each save works in a folder of its own, PERSIST_STAGING, with a ./layout file and a
-# ./pane_contents/ dir; only snapshot_create, snapshot_unpack and snapshot_extract
-# know the format. Restore works in "<persist-dir>/restore/". It detects the format
-# from the files, so a snapshot saved either way always restores.
+# Each save and restore works in a folder of its own, PERSIST_STAGING, with a ./layout
+# file and a ./pane_contents/ dir; only the snapshot_* functions know the format.
+# Restore detects it from the files, so a snapshot saved either way always restores.
 
 _SNAPSHOT_FORMAT=""
 snapshot_format() {
@@ -524,32 +523,30 @@ snapshot_valid() {
 	[ -f "$last" ] && [ -s "$last" ]
 }
 
-# Populates the restore staging area (./layout, ./pane_contents/) from a
+# Unpacks (./layout, ./pane_contents/) into the empty work folder of a restore from a
 # session's latest snapshot, auto-detecting the on-disk format.
 # The body is a subshell, so the umask can't leak into the caller.
 snapshot_extract() (
 	umask 077
 	local session="$1"
 	local last="$(last_session_file "$session")"
-	rm -rf "$(persist_dir)/restore"
 	[ -e "$last" ] || return
-	mkdir -p "$(persist_dir)/restore"
 	local target="$(readlink "$last")"
 	case "$target" in
 		*.tgz)
 			# together: one tarball with ./layout and ./pane_contents/
-			tar xzf "$last" -C "$(persist_dir)/restore" 2>/dev/null
+			tar xzf "$last" -C "$PERSIST_STAGING" 2>/dev/null
 			;;
 		*)
 			# separate (or a plain layout file): copy the layout, then unpack the
 			# companion pane-contents archive if present.
-			cp "$last" "$(persist_dir)/restore/layout"
+			cp "$last" "$PERSIST_STAGING/layout"
 			local companion="$(persist_dir)/$(snapshot_companion_file "$target")"
-			[ -f "$companion" ] && tar xzf "$companion" -C "$(persist_dir)/restore" 2>/dev/null
+			[ -f "$companion" ] && tar xzf "$companion" -C "$PERSIST_STAGING" 2>/dev/null
 			;;
 	esac
 	# As root, tar restores the archived mode of "." instead of using the umask.
-	chmod 0700 "$(persist_dir)/restore"
+	chmod 0700 "$PERSIST_STAGING"
 )
 
 # path helpers

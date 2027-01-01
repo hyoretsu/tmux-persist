@@ -205,6 +205,102 @@ disk_full() {
 	done
 }
 
+# The same while the layout is prepared: a file can't be created, or not be written. The
+# snapshot itself is good.
+write_full_awk() {
+	cat > "$WORK/bin/awk" <<EOF
+#!/bin/bash
+[ -e "$WORK/disk-full" ] && [ -f /dev/fd/1 ] || exec "$(type -P awk)" "\$@"
+echo awk >> "$WORK/disk-full"
+"$(type -P awk)" "\$@" | /usr/bin/head -n 1
+echo "awk: No space left on device" >&2
+exit 2
+EOF
+	chmod +x "$WORK/bin/awk"
+}
+disk_full_at_layout() {
+	local label how found last failed ways="create write"
+	[ "$(id -u)" != 0 ] || ways=write   # root can write everywhere
+	# The work folder takes no new file once the snapshot is in it.
+	printf '/bin/chmod 500 "${!#}" && echo mv >> %q\n' "$WORK/disk-full" > "$WORK/lock-folder"
+	for how in $ways; do for found in none unset unfinished; do
+		label="the disk is full when the layout is prepared ($how), session: $found"
+		two_window_snapshot full
+		last="$(last_of full)"
+		if [ "$found" != none ]; then
+			new_idle full
+			note_pane full "$pane"
+			[ "$found" = unset ] || set_state full "$found"
+		fi
+		[ "$how" = create ] && si_act full after 'mv */unpacked/*' "$WORK/lock-folder" 1 || write_full_awk
+		: > "$WORK/disk-full"
+		restore_run full quiet full
+		failed="$(cat "$WORK/disk-full")"
+		rm -f "$WORK/disk-full" "$WORK/bin/awk"
+		find "$DIR" -type d -name '.restore.*' -exec chmod 700 {} +
+		if [ -z "$failed" ]; then
+			# Nothing of the layout was written to the disk.
+			assert_two_programs "$label"
+		else
+			assert_says full "'full' was not restored" "$label: the session is reported"
+			assert_says_nothing_of full damaged "$label: the snapshot is not called damaged"
+			if [ "$found" = none ]; then
+				assert_only_sessions "$label"
+			else
+				assert_survives full "$label: the pane is unchanged"
+				assert_eq "$(state_of full)" unfinished "$label: the state is unfinished"
+				si_clock epoch +120
+				run save "$SAVE" quiet full
+				assert_eq "$(last_of full)" "$last" "$label: an automatic save leaves the latest snapshot"
+			fi
+		fi
+		end_case "$label"
+	done; done
+}
+assert_two_programs() { assert_started_once "$1" full_0 full_1; } # label
+
+# --- windows that the user moves ---
+# What a restore sets in the windows that it creates.
+window_properties() { # window id
+	tmuxp list-windows -t moved: -F '#{window_id} #{window_name} #{window_layout} #{window_zoomed_flag}' | grep "^$1 "
+	tmuxp show-window-options -v -t "$1" automatic-rename
+}
+windows_moved() {
+	local label how window mine created before
+	for how in swapped moved; do
+		label="the user's window is $how during the restore"
+		new_idle moved
+		tmuxp split-window -d -h -t moved:0
+		tmuxp rename-window -t moved:0 mine
+		tmuxp set-window-option -t moved:0 automatic-rename off
+		begin_snapshot moved
+		for window in 0 1 2; do
+			add_window "$window" "saved$window" "$((window == 0))" '' even-vertical :
+			add_pane "$window" 0 "" "" 1
+		done
+		end_snapshot
+		mine="$(tmuxp display-message -p -t moved:0 '#{window_id}')"
+		si_hold first moved after 'tmux *new-window*'
+		start_restore_run moved quiet moved
+		if held_at first; then
+			created="$(tmuxp display-message -p -t moved:1 '#{window_id}')"
+			if [ "$how" = swapped ]; then
+				tmuxp swap-window -d -s moved:0 -t moved:1
+			else
+				tmuxp move-window -d -s moved:1 -t moved:7
+				tmuxp move-window -d -s moved:0 -t moved:1
+			fi
+			before="$(window_properties "$mine")"
+			si_go first
+		fi
+		finish_run moved
+		assert_eq "$(tmuxp display-message -p -t "$mine" '#{window_index}')" 1 "setup: $how"
+		assert_eq "$(window_properties "$mine")" "$before" "$label: its name, layout and options stay"
+		assert_eq "$(tmuxp display-message -p -t "$created" '#{window_name}')" saved1 "$label: the restored window has its saved name"
+		end_case "$label"
+	done
+}
+
 # --- a window that the user zooms ---
 _zoomed() { tmuxp display-message -p -t zoom:0 '#{window_zoomed_flag} #{pane_id}'; }
 window_zoomed() {
@@ -231,6 +327,7 @@ window_zoomed() {
 
 restore_setup
 assert_ps_works
-run_cases program_in_new_pane program_while_typing id_on_another_server restored_again old_pane_goes_away disk_full window_zoomed
+run_cases program_in_new_pane program_while_typing id_on_another_server restored_again old_pane_goes_away disk_full disk_full_at_layout \
+	windows_moved window_zoomed
 restore_teardown
 finish

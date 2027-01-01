@@ -99,6 +99,8 @@ check_nothing_done restore.sh --
 new_own _deferred_focus_restore 16; wait_for_own "$id" 16
 new_own "_session_id=$work" 17; wait_for_own "$id" 17
 with_id="$name"
+new_own _server_pid=1 18; wait_for_own "$id" 18
+check_named_save _server_pid=1 18 quiet -- _server_pid=1
 empty_persist_dir
 run_script save.sh quiet all
 tmuxp set -g @persist-hook-pre-restore-all ""
@@ -136,6 +138,7 @@ check_named_restore -- 13 quiet -- --
 check_named_restore _hook 14 quiet -- _hook
 check_named_restore _deferred_focus_restore 16 quiet -- _deferred_focus_restore
 check_named_restore "$with_id" 17 quiet -- "$with_id"
+check_named_restore _server_pid=1 18 quiet -- _server_pid=1
 
 # --- what a restore tells its hooks ---
 REPORT="$RUN_DIR/report"
@@ -152,7 +155,10 @@ new_foo() {
 	close_all_but_work
 	foo="$(tmuxp new-session -d -P -F '#{session_id}' -s foo cat)"
 }
-new_foo; check_report "hook of this release" "foo,<id>,hook" _hook "_session_id=<id>" quiet
+server="$(tmuxp display-message -p '#{pid}')"
+new_foo; check_report "hook of this release" "foo,<id>,hook" _hook "_server_pid=$server" "_session_id=<id>" quiet
+new_foo; check_report "hook without the server" "foo,<id>,hook" _hook "_session_id=<id>" quiet
+new_foo; check_report "hook of another server" "" _hook "_server_pid=1" "_session_id=<id>" quiet
 new_foo; check_report "hook of an older release" "foo,<id>," "_session_id=<id>" quiet
 new_foo; check_report "name" "foo,<id>," foo quiet
 new_foo; check_report "name after --" "foo,<id>," -- foo

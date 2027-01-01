@@ -64,6 +64,30 @@ limit_is_set_once() {
 	end_case "$label"
 }
 
+# The first computes it. Before it stores it, a session is saved, and the second computes
+# and stores a later one.
+limit_from_two() {
+	local label="two set the limit at the same time" now limit
+	now="$(date +%s)"
+	timed_snapshot before $((now - 20 * DAY))
+	si_hold limit first before 'tmux *set-option*@persist-restore-cutoff*'
+	start_restore_run first quiet all
+	if held_at limit; then
+		timed_snapshot fresh "$now"
+		restore_run second quiet all
+		limit="$(tmuxp show-options -gqv @persist-restore-cutoff)"
+		assert_eq "$limit" "$((now - 8 * DAY))" "$label: the second one's is stored"
+		si_go limit
+	fi
+	finish_run first
+	assert_eq "$(tmuxp show-options -gqv @persist-restore-cutoff)" "$limit" "$label: it stays the same"
+	restored fresh "$label"
+	not_restored before "$label"
+	assert_says first before "$label: the first one follows it too"
+	assert_only_sessions "$label" fresh
+	end_case "$label"
+}
+
 limit_setting() {
 	local newest=$(($(date +%s) - 100)) value days
 	timed_snapshot newest "$newest"
@@ -210,7 +234,7 @@ groups_without_original() {
 }
 
 restore_setup
-run_cases age_limit_of_all limit_is_set_once limit_setting numbered_sessions \
+run_cases age_limit_of_all limit_is_set_once limit_from_two limit_setting numbered_sessions \
 	group_with_hook originals_of_members groups_without_original
 restore_teardown
 finish

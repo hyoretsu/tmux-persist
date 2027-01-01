@@ -65,6 +65,37 @@ killed_before_second_pane() {
 	end_case "$label"
 }
 
+# Right after the only saved pane is created, for a new session and next to an old pane.
+# It has no program, so the next restore finds nothing to do.
+killed_after_creation() {
+	local label call old restored
+	for call in new-session split-window; do
+		label="killed after $call"
+		begin_snapshot k
+		add_window 0 saved 1 '*'
+		add_pane 0 0 "" "" 1
+		end_snapshot
+		old=""
+		[ "$call" = new-session ] || { new_idle k; old="$pane"; }
+		si_hold point first after "tmux *$call*"
+		start_restore_run first quiet k
+		if held_at point; then
+			kill_run first
+			release_child
+			restored="$(live_panes k | grep -vx "${old:-none}")"
+			wait_prompt "$restored"
+			note_pane restored "$restored"
+			restore_run second quiet k
+			[ -z "$old" ] || tmuxp kill-pane -t "$old"
+			restore_run third quiet k
+			assert_young "$label" k
+			assert_eq "$(live_panes k)" "$restored" "$label: the restored pane is not replaced"
+			assert_eq "$(pane_value "$restored" '#{pane_pid}')" "$(sed -n 2p "$WORK/panes/restored")" "$label: its shell still runs"
+		fi
+		end_case "$label"
+	done
+}
+
 killed_before_typing() {
 	local label number panes
 	for number in 0 1; do
@@ -209,7 +240,7 @@ killed_in_all() {
 
 restore_setup
 assert_ps_works
-run_cases killed_before_second_pane killed_before_typing killed_before_removal \
+run_cases killed_before_second_pane killed_after_creation killed_before_typing killed_before_removal \
 	user_goes_on commands_that_are_not_typed killed_in_all
 restore_teardown
 finish

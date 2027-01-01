@@ -282,17 +282,21 @@ assert_file "$old" "pruning: saving a missing session deletes nothing"
 save zz
 assert_no_file "$old" "pruning: the next save that works does"
 
-# a session that could not be saved keeps its old snapshot, others are pruned
+# a session that could not be saved keeps its old snapshots, others are pruned
 tmuxp new-session -d -s old
 save old
 last="$TEST_PERSIST_DIR/$(readlink "$TEST_PERSIST_DIR/old_last")"
 touch_days_ago 10 "$last"
+older="$TEST_PERSIST_DIR/old_20200101T000000.tgz"
+: > "$older"
+touch_days_ago 30 "$older"
 : > "$old"
 touch_days_ago 30 "$old"
 arm 'list-windows -t old* -F window*' "tmux kill-session -t old"
 save all
 fired "pruning after a dropped save"
 assert_file "$last" "pruning: a dropped save keeps the session's old snapshot"
+assert_file "$older" "pruning: a dropped save keeps the session's older snapshots too"
 assert_file "$TEST_PERSIST_DIR/old_last" "pruning: a dropped save keeps its last pointer"
 assert_no_file "$old" "pruning: the other sessions are pruned"
 

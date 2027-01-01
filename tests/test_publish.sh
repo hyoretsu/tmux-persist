@@ -46,12 +46,15 @@ EOF
 }
 name_time='s/.*_\([0-9]\{8\}T[0-9]\{6\}\)[_.].*/\1/' # of a snapshot, for sed
 assert_names_were_taken() { # label
-	local file bytes="" last_taken new
+	local file bytes="" added="" last_taken new
 	while IFS= read -r file; do
 		cmp -s "$file" "$WORK/expected-bytes" || bytes="$bytes ${file##*/}"
+		file="$(contents_file "$file")"
+		[ "$FORMAT" = together ] || [ ! -e "$file" ] || grep -qxF "$file" "$WORK/taken" || added="$added ${file##*/}"
 	done < "$WORK/taken"
 	[ -s "$WORK/taken" ] && _ok "$1: names are taken" || _ko "$1: names are taken"
 	assert_eq "$bytes" "" "$1: the taken files keep their bytes"
+	assert_eq "$added" "" "$1: no taken layout gets a contents file"
 	assert_last_complete alpha "$1: saved under another name"
 	new="$(last_of alpha)"
 	last_taken="$(sed "$name_time" "$WORK/taken" | sort | tail -1)"
@@ -289,18 +292,23 @@ for format in together separate; do
 	unchanged_row "text changed" new text_changed
 done
 
-# --- a name that looks like an option ---
+# --- a name that looks like an option, and one of 230 bytes: a snapshot still fits into
+# the 255 bytes of a file name, but the name of a contents file would not ---
 use_format together
-new_case
-fixture_session -x
-plain_run A "$SAVE" quiet -x
-next_second
-new_word new
-say -x:0.0 "$word"
-plain_run A "$SAVE" quiet -x
-assert_eq "$(count -x)" "2" "session -x: two snapshots"
-assert_contains "$(last_text -x)" "$word" "session -x: the link names the second"
-assert_last_complete -x "session -x: complete"
+for name in -x "$(printf 'n%.0s' {1..230})"; do
+	label="session ${name:0:5}, ${#name} bytes"
+	new_case
+	fixture_session "$name"
+	plain_run A "$SAVE" quiet "$name"
+	assert_last_complete "$name" "$label: the first save is complete"
+	next_second
+	new_word new
+	say "$name:0.0" "$word"
+	plain_run A "$SAVE" quiet "$name"
+	assert_eq "$(count "$name")" "2" "$label: two snapshots"
+	assert_contains "$(last_text "$name")" "$word" "$label: the link names the second"
+	assert_last_complete "$name" "$label: complete"
+done
 
 fixture_teardown
 finish

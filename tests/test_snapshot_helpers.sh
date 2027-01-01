@@ -114,6 +114,31 @@ for format in together separate; do
 	tmuxp set -g @persist-max-snapshots 0
 	si_check "prune with a broken link ($FORMAT)"
 
+	# --- a repair without space to unpack a snapshot, which can still be read ---
+	for caller in "snapshot_last alpha" prune; do
+		label="no space, repair by ${caller% *} ($FORMAT)"
+		new_case
+		make_snapshot alpha 20200101T000000 text 172800; good="$made"
+		make_snapshot alpha 20200102T000000 text 172800; damage_snapshot "$made"
+		age_snapshot "$made" 172800
+		point_last alpha "${made/0102/0103}"
+		before="$(everything)"
+		si_fail R 'tar x* -C *' fail
+		run R "$WORK/call" $caller
+		assert_contains "$(si_log R)" " -C " "$label: it tried to unpack"
+		[ "$caller" = prune ] || assert_eq "$(run_output R)|$((RUN_STATUS != 0))" "|1" "$label: fails"
+		assert_eq "$(everything)" "$before" "$label: link, hash and snapshots stay"
+		helper $caller >/dev/null
+		assert_eq "$(last_of alpha)" "$good" "$label: finds the snapshot when there is space again"
+		new_case
+		make_snapshot alpha 20200102T000000 text 172800; damage_snapshot "$made"
+		point_last alpha "${made/0102/0103}"
+		si_fail R 'tar x* -C *' fail
+		run R "$WORK/call" $caller
+		assert_eq "$(link_and_hash alpha)" "" "$label: link and hash go if every snapshot is damaged"
+		si_check "$label"
+	done
+
 	# --- an automatic save repairs, even while it may not save ---
 	new_case alpha
 	make_snapshot alpha 20200101T000000 text; first="$made"

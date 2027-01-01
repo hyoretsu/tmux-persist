@@ -540,7 +540,8 @@ snapshot_valid() {
 }
 
 # Unpacks (./layout, ./pane_contents/) into the empty work folder of a restore from a
-# session's latest snapshot, auto-detecting the on-disk format.
+# session's latest snapshot, auto-detecting the on-disk format. "m": GNU tar would give
+# the folder the time in the archive, and a save would remove it as a left-over one.
 # The body is a subshell, so the umask can't leak into the caller.
 snapshot_extract() (
 	umask 077
@@ -551,14 +552,14 @@ snapshot_extract() (
 	case "$target" in
 		*.tgz)
 			# together: one tarball with ./layout and ./pane_contents/
-			tar xzf "$last" -C "$PERSIST_STAGING" 2>/dev/null
+			tar xzmf "$last" -C "$PERSIST_STAGING" 2>/dev/null
 			;;
 		*)
 			# separate (or a plain layout file): copy the layout, then unpack the
 			# companion pane-contents archive if present.
 			cp "$last" "$PERSIST_STAGING/layout"
 			local companion="$(persist_dir)/$(snapshot_companion_file "$target")"
-			[ -f "$companion" ] && tar xzf "$companion" -C "$PERSIST_STAGING" 2>/dev/null
+			[ -f "$companion" ] && tar xzmf "$companion" -C "$PERSIST_STAGING" 2>/dev/null
 			;;
 	esac
 	# As root, tar restores the archived mode of "." instead of using the umask.
@@ -717,7 +718,7 @@ migrate_legacy_snapshots() (
 	work="$(mktemp -d "$dir/.save.XXXXXX")" || return
 	local PERSIST_STAGING="$work/staging"
 	[ -f "$dir/pane_contents.tar.gz" ] &&
-		tar xzf "$dir/pane_contents.tar.gz" -C "$work" 2>/dev/null
+		tar xzmf "$dir/pane_contents.tar.gz" -C "$work" 2>/dev/null
 
 	local sessions session pc
 	sessions="$(awk -F'\t' '($1=="pane"||$1=="window"){print $2}' "$old_file" 2>/dev/null | sort -u)"

@@ -23,7 +23,11 @@ no_call_is_answered() {
 		poll_until 10 _has_called || _ko "$label: the load's child calls tmux"
 		if poll_until 5 limit_started; then
 			_ok "$label: a time limit is started"
+			# As many polls as in 70 s: only the sleep may end the wait.
+			echo "$started" > "$WORK/fast"
+			poll_until 30 _has_polled 700
 			_ended "$started" && _ko "$label: the load waits" || _ok "$label: the load waits"
+			rm -f "$WORK/fast"
 			end_limit
 			_wait_for_end "$started" 5 && _ok "$label: the load ends at the limit" || _ko "$label: the load ends at the limit"
 		else
@@ -41,6 +45,7 @@ no_call_is_answered() {
 	done
 }
 
+_has_polled() { _ended "$started" || { [ -e "$WORK/polls" ] && [ "$(grep -c "" "$WORK/polls")" -ge "$1" ]; }; }
 _has_called() { [ -n "$(si_log load | grep '^tmux')" ]; }
 
 # Killing the first client makes tmux read the config again, and lets the held calls of
@@ -151,6 +156,33 @@ turned_on_later() {
 	assert_not_restored "$label, loaded again"
 	assert_eq "$(late_messages later)$(run_messages off)$(late_messages on)" 00 "$label: the message comes once"
 	detach_all_control_clients
+	end_startup_case "$label"
+
+	label="turned on later, without a client"
+	new_server off
+	lone_snapshot one
+	load
+	tmuxp set -g "$OPTION" on
+	si_clock epoch +90
+	load late
+	assert_eq "$(late_messages late)" 1 "$label: a message says when it applies"
+	end_startup_case "$label"
+
+	# Within a minute. Once it has restored, nothing makes it restore again.
+	label="turned on soon"
+	new_server off
+	lone_snapshot one
+	load
+	tmuxp set -g "$OPTION" on
+	load soon
+	assert_restored "$label" one
+	tmuxp kill-session -t "$(id_of one):"
+	tmuxp set -g "$OPTION" off
+	load off
+	tmuxp set -g "$OPTION" on
+	load on
+	assert_only_sessions "$label, off and on again: the closed session stays closed"
+	assert_eq "$(run_messages soon)$(run_messages off)$(run_messages on)" "" "$label: there is no message"
 	end_startup_case "$label"
 
 	label="turned on from the start"

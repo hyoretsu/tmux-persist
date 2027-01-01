@@ -701,8 +701,7 @@ one_run() { # version run repetition
 	fi
 	check "$late" "every load of the config ends within 60 s (S4.3, S4.4)"
 
-	problem="$(awk -v limit="$SLEEP_LIMIT" '$1 > limit { print "sleep " $1 }' "$RUN/sleeps" | sort -u)"
-	check "$problem" "the plugin never sleeps for more than $SLEEP_LIMIT s (S4.3)"
+	check "$(awk -v limit="$SLEEP_LIMIT" '$1 > limit { print "sleep " $1 }' "$RUN/sleeps" | sort -u)" "the plugin never sleeps for more than $SLEEP_LIMIT s (S4.3)"
 
 	# S4.2, S4.8: where the clients are.
 	case "$run" in

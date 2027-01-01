@@ -60,7 +60,12 @@ which_servers() {
 		tmuxp set -g "$OPTION" on
 		lone_snapshot one
 		load
-		if [ "$socket" = "$WORK/s/default" ]; then assert_restored "$label" one; else assert_not_restored "$label"; fi
+		if [ "$socket" = "$WORK/s/default" ]; then assert_restored "$label" one; else
+			assert_not_restored "$label"
+			si_clock epoch +90
+			load late
+			assert_eq "$(run_messages late)" "" "$label: there is no message after a minute"
+		fi
 		end_startup_case "$label"
 	done
 }

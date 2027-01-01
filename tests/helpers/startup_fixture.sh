@@ -73,11 +73,16 @@ start_with_plugin() { # [config line...]
 }
 
 # The plugin's time limit is one "sleep" of 30 to 199 s. It is logged in $WORK/limits, and
-# ends at its time or as soon as $WORK/limit is there.
+# ends at its time or as soon as $WORK/limit is there. The short ones of the process whose
+# number is in $WORK/fast end at once, and are counted in $WORK/polls.
 write_sleep() { # file
 	cat > "$1" <<EOF
 #!/bin/bash
 case "\$*" in
+	0.*)
+		[ -e "$WORK/fast" ] && [ "\$(cat "$WORK/fast")" = "\$PPID" ] || exec "$(type -P sleep)" "\$@"
+		echo >> "$WORK/polls"
+		exit ;;
 	[3-9][0-9]|1[0-9][0-9]) echo "\$1 \$\$" >> "$WORK/limits" ;;
 	*) exec "$(type -P sleep)" "\$@" ;;
 esac
@@ -119,7 +124,7 @@ remove_case_files() {
 	si_reset
 	si_ps terminal
 	empty_persist_dir
-	for name in limit limits limits.over restoring open; do rm -f "$WORK/$name"; done
+	for name in limit limits limits.over restoring open fast polls; do rm -f "$WORK/$name"; done
 	: > "$WORK/starts"
 	: > "$WORK/reads"
 }

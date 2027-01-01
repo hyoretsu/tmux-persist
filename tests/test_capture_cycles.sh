@@ -8,6 +8,8 @@ source "$(dirname "$0")/helpers/test_helpers.sh"
 export BASH_SILENCE_DEPRECATION_WARNING=1
 setup
 tmuxp set -g @persist-save-command-strategy pgrep
+# Every save writes a snapshot then, so one that was skipped shows.
+tmuxp set -g @persist-skip-unchanged off
 new_test_folder SHELL_DIR
 
 # Starts session "w" with a shell that has the given prompt, and waits for the prompt.
@@ -20,6 +22,7 @@ use_shell() { # command
 	tmuxp kill-session -t w 2>/dev/null
 	tmuxp new-session -d -s w -x 80 -y 24
 	poll_until 10 at_prompt
+	remember_save
 }
 screen() { echo "$(tmuxp capture-pane -p -S - -t w: 2>/dev/null | sed 's/ *$//')"; }
 at_prompt() { case "$(screen | tail -1)" in '$'|'%'|'❯'|'% '*:[0-9][0-9]) ;; *) return 1 ;; esac; }
@@ -39,16 +42,39 @@ start() { # command last-line
 }
 last_line_is() { [ "$(screen | tail -1)" = "$1" ]; }
 
+# No row may pass because nothing was saved: the text of a save counts only if there is
+# another snapshot than at the last remember_save.
+last_save() { readlink "$TEST_PERSIST_DIR/w_last"; }
+remember_save() { LAST_SAVE="$(last_save)"; }
+is_saved() { [ "$(last_save)" != "$LAST_SAVE" ]; }
+
 saved() {
+	remember_save
 	save w
+	is_saved || { echo "(not saved)"; return; }
 	echo "$(tar xzOf "$TEST_PERSIST_DIR/w_last" ./pane_contents/pane-w:0.0 2>/dev/null |
 		LC_ALL=C sed "s/$(printf '\033')\[[0-9;?]*[ -\/]*[@-~]//g; s/ *\$//")"
 }
-cycle() {
+save_and_kill() {
+	remember_save
 	save w
+	is_saved || _ko "the save of a cycle was skipped"
 	tmuxp kill-session -t w
-	tmuxp new-session -d -s w -x 80 -y 24
+}
+# Automatic saves skip a session for a minute after its restore. This moves the end of the
+# restore back by that minute.
+restore_a_minute_ago() {
+	local state
 	restore w
+	poll_until 10 restore_is_done || _ko "the restore of a cycle is done (state: $(session_state_of_w))"
+	state="$(session_state_of_w)"
+	tmuxp set-option -t w: @persist-session "done-$((${state#done-} - 60))"
+}
+session_state_of_w() { tmuxp show-options -qv -t w: @persist-session 2>/dev/null; }
+restore_is_done() { [[ "$(session_state_of_w)" =~ ^done-[0-9]+$ ]]; }
+cycle() {
+	save_and_kill
+	restore_a_minute_ago
 	poll_until 10 shows_at_prompt MARK_ONE
 }
 count() { screen | \grep -c -e "$1"; }
@@ -141,17 +167,19 @@ closing_zsh() { # PS1 [RPS1 [command at the start]]
 	use_shell "env ZDOTDIR='$SHELL_DIR/zsh-exit' zsh -d"
 }
 text_saved() { # without a clock on the right
+	is_saved || { echo "(not saved)"; return; }
 	echo "$(tar xzOf "$TEST_PERSIST_DIR/w_last" ./pane_contents/pane-w:0.0 2>/dev/null |
 		LC_ALL=C sed "s/$(printf '\033')\[[0-9;?]*[ -\/]*[@-~]//g; s/ *\$//; s/ *[0-9:]\{8\}\$//" | \grep .)"
 }
 is_closed() { ! tmuxp has-session -t =w 2>/dev/null; }
 close_shell() { # key...
+	remember_save
 	tmuxp send-keys -t w: "$@"
 	poll_until 15 is_closed || _ko "the shell closes"
+	is_saved || _ko "the save of a closing shell was skipped"
 }
 new_from_save() {
-	tmuxp new-session -d -s w -x 80 -y 24
-	restore w
+	restore_a_minute_ago
 	poll_until 10 at_prompt
 }
 # The text after the first time must be exactly the given one, and never change.
@@ -193,40 +221,36 @@ if command -v zsh >/dev/null 2>&1; then
 	closes_4_times "zsh, two-line prompt, Ctrl-d (guard)" $'work\n❯ '"$out"$'\nwork' C-d
 fi
 
-# Nothing is run, so the first close can't know that the line above is a prompt. It may
-# keep it once, and the next one its upper line, but after that no more lines may come.
-lines_saved() { text_saved | \grep -c .; }
-close_untouched_6_times() { # label [idle: every second time a save from outside, then the end]
-	local label="$1" i before="" lines="" counts="" more=no
+# Nothing is run, so the first close can't know that the line above is a prompt. It keeps
+# the prompt once, and after that nothing may come or go.
+close_untouched_6_times() { # label text [idle: every second time a save from outside, then the end]
+	local label="$1" want="$2" i counts="" wrong=""
 	for i in 1 2 3 4 5 6; do
 		[ "$i" = 1 ] || new_from_save
-		if [ "$2" = idle ] && [ $((i % 2)) = 0 ]; then
-			save w
-			tmuxp kill-session -t w
+		if [ "$3" = idle ] && [ $((i % 2)) = 0 ]; then
+			save_and_kill
 		else
 			close_shell C-d
 		fi
-		lines="$(lines_saved)"
-		counts="$counts $lines"
-		[ "$i" -lt 3 ] || [ "$lines" -le "$before" ] || more=yes
-		[ "$i" != 2 ] || before="$lines"
+		counts="$counts $(text_saved | \grep -c .)"
+		[ "$(text_saved)" = "$want" ] || wrong="$wrong $i"
 	done
-	assert_eq "$more" no "$label, nothing run, 6 closes: no more lines after the second (lines:$counts)"
-	[ "$more" = no ] || text_saved | sed 's/^/         /'
+	assert_eq "$wrong" "" "$label, nothing run: closes with another text than the prompt once (lines:$counts)"
+	[ -z "$wrong" ] || text_saved | sed 's/^/         /'
 }
 closing_bash '$ '
-close_untouched_6_times "bash (guard)"
+close_untouched_6_times "bash" $'$\nexit'
 closing_bash 'work\n❯ '
-close_untouched_6_times "bash, two-line prompt"
+close_untouched_6_times "bash, two-line prompt" $'work\n❯\nexit'
 closing_bash 'work\n❯ ' login
-close_untouched_6_times "login bash, two-line prompt"
+close_untouched_6_times "login bash, two-line prompt" $'work\n❯\nlogout'
 if command -v zsh >/dev/null 2>&1; then
 	closing_zsh '%% '
-	close_untouched_6_times "zsh (guard)"
+	close_untouched_6_times "zsh" '%'
 	closing_zsh 'work\n❯ '
-	close_untouched_6_times "zsh, two-line prompt"
+	close_untouched_6_times "zsh, two-line prompt" $'work\n❯'
 	closing_zsh 'work\n❯ '
-	close_untouched_6_times "zsh, two-line prompt, every second time an idle save" idle
+	close_untouched_6_times "zsh, two-line prompt, every second time an idle save" $'work\n❯' idle
 	# The prompt is the same as where the last shell was closed, but not all above it.
 	echo 'news: first' > "$SHELL_DIR/news"
 	closing_zsh 'work\n❯ ' '' "cat '$SHELL_DIR/news'"

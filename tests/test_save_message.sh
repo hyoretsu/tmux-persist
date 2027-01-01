@@ -108,7 +108,7 @@ run_save() { # [args...]
 	# Through a file: run-shell would expand formats in the arguments.
 	{
 		printf '%q ' "$PLUGIN_DIR/scripts/save.sh" "$@"
-		printf '\necho $? > %q\n' "$BIN_DIR/status"
+		printf '2> %q\necho $? > %q\n' "$BIN_DIR/stderr" "$BIN_DIR/status"
 	} > "$BIN_DIR/run"
 	rm -f "$BIN_DIR/status"
 	tmuxp run-shell "bash '$BIN_DIR/run'" &
@@ -302,6 +302,7 @@ pwned job && _ko "name is not executed (payload ran)" || _ok "name is not execut
 # --- quiet stays quiet ---
 run_save quiet missing-quietly
 assert_eq "$saved$dropped$missing$status" "000" "quiet: no message, exit code 0"
+assert_contains "$(cat "$BIN_DIR/stderr")" "no session named missing-quietly" "quiet: says on stderr that there is no such session"
 
 # --- skipped on request of the user's own setting ---
 tmuxp set -g @persist-save-unnamed off

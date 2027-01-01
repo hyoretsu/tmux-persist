@@ -7,7 +7,8 @@ source "$(dirname "$0")/helpers/test_helpers.sh"
 # A stand-in for tmux, found first in $PATH by the plugin's scripts only. At the
 # first call matching the pattern in "armed" (a leading -u not counted) it runs
 # "action"; if that creates "dead", this call and all later ones fail like they do
-# without a server. It calls everything by full path, and never another stand-in.
+# without a server. While the file "calls" exists, it gets every call.
+# The stand-in calls everything by full path, and never another stand-in.
 new_test_folder BIN_DIR
 cat > "$BIN_DIR/tmux" <<STUB
 #!/bin/bash
@@ -24,6 +25,7 @@ if [ -e "$BIN_DIR/armed" ]; then
 		source "$BIN_DIR/action"
 	fi
 fi
+[ ! -e "$BIN_DIR/calls" ] || echo "\$call" >> "$BIN_DIR/calls"
 if [ -e "$BIN_DIR/dead" ]; then
 	echo "no server running" >&2
 	exit 1
@@ -202,10 +204,10 @@ assert_unchanged "$before" "the staged layout is of another session: nothing in 
 # without the folder's name, nothing may go to the default one
 socket="$(tmuxp display-message -p -t work: '#{socket_path}')"
 [ -S "$socket" ] || { echo "no test server" >&2; exit 1; }   # or $TMUX would mean the default one
-save_outside() { env -u XDG_DATA_HOME HOME="$BIN_DIR/home" PATH="$BIN_DIR:$PATH" TMUX="$socket,1,0" "$PLUGIN_DIR/scripts/save.sh" quiet "$1" 2>/dev/null; }
+save_outside() { env -u XDG_DATA_HOME HOME="$BIN_DIR/home" PATH="$BIN_DIR:$PATH" TMUX="$socket,1,0" "$PLUGIN_DIR/scripts/save.sh" "$@" 2>/dev/null; }
 mkdir "$BIN_DIR/home"
 arm 'show-option -gqv @persist-dir' "$fail"
-save_outside work
+save_outside quiet work
 fired "the folder option"
 assert_eq "$(find "$BIN_DIR/home" -name '*_last')" "" "the folder option fails: nothing is saved elsewhere"
 rm -r "${BIN_DIR:?}/home"
@@ -321,6 +323,7 @@ replace_server() { # id new-name
 	tmux new-session -d -s '$2'
 	tmux list-sessions -F '#{session_id} #{session_name}' > '$BIN_DIR/sessions'
 	tmux set -g @persist-dir '$TEST_PERSIST_DIR'
+	: > '$BIN_DIR/calls'
 	EOF
 }
 assert_same_id() { # id new-name label
@@ -337,15 +340,20 @@ before="$(state)"
 next_second
 id="$(id_of again)"
 arm "list-windows -t $(target again) -F window*" "tmux \"\$@\"; $(replace_server "$id" again); exit"
-save_outside again
+save_outside quiet again
 fired "server is replaced"
 assert_same_id "$id" again "server is replaced"
 assert_unchanged "$before" "server is replaced: nothing in the persist dir changed"
 
-# The same before the save has asked for the session's panes: after the name was looked
-# up, or before the turn of a later session of "all". Nobody asked for what has the id now.
-check_replaced() { # label new-name save-argument pattern
-	local label="$1" id before first
+# The same at other moments. Nobody asked for what has the id now.
+#   lookup  right after the name was looked up, before any other call
+#   groups  later, but before the save has asked for the session's panes
+#   turn    before the turn of a later session of "all"
+#   hook    in the user's hook, after everything is staged. The save's own file, with the
+#           text of the old server, may stay then, but "last" must not move.
+check_replaced() { # label new-name moment save-arguments...
+	local label="$1" new_name="$2" moment="$3" id before first now replace
+	shift 3
 	_kill_test_server_and_wait
 	tmuxp -f /dev/null new-session -d -s first
 	tmuxp set -g @persist-dir "$TEST_PERSIST_DIR"
@@ -357,15 +365,32 @@ check_replaced() { # label new-name save-argument pattern
 	show second: "SECOND_$round"
 	save second
 	assert_contains "$(contents second 0.0)" "SECOND_$round" "$label: has a snapshot"
+	show second: "MORE_$round"   # or a save would find nothing new to store
 	before="$(state | \grep -v '^first_')"
 	first="$(state | \grep '^first_')"
 	next_second
 	id="$(id_of second)"
-	arm "${4:-*-t $(target second)*}" "$(replace_server "$id" "$2")"
-	save_outside "$3"
+	replace="$(replace_server "$id" "$new_name")"
+	case "$moment" in
+		lookup) arm 'list-windows -t * -F #{session_name}' "tmux \"\$@\"; $replace; exit" ;;
+		groups) arm 'list-sessions -F #{session_grouped}*' "$replace" ;;
+		turn) arm "*-t $(target second)*" "$replace" ;;
+		hook)
+			tmuxp set -g @persist-hook-post-save-layout "tmux display-message -p in-the-hook; :"
+			arm 'display-message -p in-the-hook' "$replace" ;;
+	esac
+	rm -f "$BIN_DIR/calls"
+	save_outside "$@" > /dev/null
 	fired "$label"
-	assert_same_id "$id" "$2" "$label"
-	if [ "$3" = all ]; then
+	assert_same_id "$id" "$new_name" "$label"
+	if [ "$moment" = hook ]; then
+		assert_eq "$(\grep '@persist-session' "$BIN_DIR/calls" | \grep -vF '#{pid}')" "" "$label: no call reads the state without checking the server"
+		assert_eq "$(tmuxp show-options -qv -t "$id:" @persist-session)" "" "$label: the new session's state is not changed"
+		now="$(state | \grep -v '^first_')"
+		assert_eq "$(\grep -vE '^second_[0-9]+T' <<< "$now")" "$(\grep -vE '^second_[0-9]+T' <<< "$before")" "$label: last does not move, and there are no files of other sessions"
+		return
+	fi
+	if [ "$moment" = turn ]; then
 		assert_ne "$(state | \grep '^first_')" "$first" "$label: the session before it is saved"
 	else
 		assert_eq "$(state | \grep '^first_')" "$first" "$label: the other session is not saved"
@@ -373,11 +398,13 @@ check_replaced() { # label new-name save-argument pattern
 	assert_unchanged "$before" "$label: nothing else in the persist dir changed" first
 }
 # Other names each time: a session stored before with the same contents is not stored again.
-looked_up='list-sessions -F #{session_grouped}*'
-check_replaced "replaced after the lookup, same name"  second   second "$looked_up"
-check_replaced "replaced after the lookup, other name" stranger second "$looked_up"
-check_replaced "replaced before its turn, same name"   second   all
-check_replaced "replaced before its turn, other name"  intruder all
+check_replaced "replaced right after the lookup"       second   lookup quiet second
+check_replaced "replaced after the lookup, same name"  second   groups quiet second
+check_replaced "replaced after the lookup, other name" stranger groups quiet second
+check_replaced "replaced before its turn, same name"   second   turn   quiet all
+check_replaced "replaced before its turn, other name"  intruder turn   quiet all
+check_replaced "replaced in the hook, quiet save"      second   hook   quiet second
+check_replaced "replaced in the hook, manual save"     second   hook   second
 
 teardown
 assert_no_file "$BIN_DIR/recursion" "the stand-in was never nested"

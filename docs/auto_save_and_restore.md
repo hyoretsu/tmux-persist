@@ -1,7 +1,9 @@
 # Automatic saving and restoring
 
 `tmux-persist` installs a few tmux hooks so you rarely have to think about
-saving or restoring. Both behaviors are **enabled by default**.
+saving or restoring. Both behaviors are **enabled by default**. It can also
+[restore every saved session when tmux starts](#restore-everything-when-tmux-starts),
+which is off by default.
 
 ## Auto-save on exit
 
@@ -86,6 +88,46 @@ old. Older ones are left as they are, also if you turn auto-restore on later.
 Disable it with:
 
     set -g @persist-auto-restore 'off'
+
+## Restore everything when tmux starts
+
+With this option, starting tmux brings back all saved sessions and their programs:
+
+    set -g @persist-startup-restore 'on'
+
+It is off by default, and any value other than `on` means off. It applies from the next
+start of the tmux server. If you turn it on in a running server, a message says so when
+you reload the config. Only a server that is less than a minute old restores right then.
+
+- **The first terminal waits.** It shows nothing until the sessions are back. With 12 to
+  15 sessions that took 13 to 23 seconds on a busy Mac. After at most 60 seconds tmux goes
+  on, and the restore continues in the background. If the session you asked for is not
+  there yet, `tmux attach -t <name>` fails. Try again a little later.
+- **If you close the first terminal while it waits,** the next one can wait for up to 60
+  seconds too. The restore goes on.
+- **Use `tmux new -A -s <name>`** to start tmux. `tmux new -s <name>` fails with
+  "duplicate session" if that session was restored.
+- **Closed sessions come back too,** also those you closed on purpose. Sessions that were
+  last saved long before the others are skipped, as with
+  [`restore.sh all`](restoring_previously_saved_environment.md#restoring-everything-at-once).
+- **It runs once per server.** Reloading the config later does not bring back a session
+  that you have closed.
+- **It only runs on a server whose socket is called `default`,** which is the one that
+  plain `tmux` uses. A server started with `tmux -L work` restores nothing by itself.
+- **It shows no message,** also if something could not be restored, because no terminal may
+  be there to show it. To see what is missing, skipped or damaged, run
+  `~/path/to/tmux-persist/scripts/restore.sh all`. It changes nothing in sessions that are
+  complete. Run it also if the restore was interrupted: reloading the config does not
+  continue it.
+
+It does not depend on `@persist-auto-restore`, which restores one session when you create
+it. You can use either or both, and each session is restored once. With `@continuum-restore`
+on as well, whichever comes second changes nothing in sessions that are complete, so you
+need only one of them. If your config or a script of yours already runs `restore.sh all`
+when tmux starts, remove that.
+
+If nothing is restored, and the key bindings are missing too, the server may have been
+started with a short `PATH` that does not include `tmux`, for example by a login service.
 
 ## Manual save and restore
 

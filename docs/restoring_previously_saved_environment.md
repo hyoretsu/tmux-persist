@@ -42,8 +42,8 @@ Which window and pane were active in each session is restored too. Attached clie
 stay in the session that they show.
 
 There's no key binding for this (same as `save.sh all`, which is also
-script/hook-only) - run it directly, or wire it into your own tmux startup
-if you want it automatic.
+script/hook-only) - run it directly. To restore everything whenever tmux starts, set
+[`@persist-startup-restore`](auto_save_and_restore.md#restore-everything-when-tmux-starts).
 
 Here are the steps to restore a session to a previous point in time:
 

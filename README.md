@@ -49,7 +49,8 @@ server), run `scripts/restore.sh all` - see
 Saving and restoring also happen **automatically**: sessions are saved on
 detach, disconnect and exit, and restored when a session is (re)created. See
 [automatic saving and restoring](docs/auto_save_and_restore.md). Disable with
-`@persist-save-on-exit 'off'` / `@persist-auto-restore 'off'`.
+`@persist-save-on-exit 'off'` / `@persist-auto-restore 'off'`. To bring back every saved
+session when tmux starts, set `@persist-startup-restore 'on'`.
 
 ### About
 
@@ -126,7 +127,8 @@ You should now be able to use the plugin.
   environment (`@persist-dir`).
 - [Automatic saving and restoring](docs/auto_save_and_restore.md) on detach,
   disconnect, exit and session creation (`@persist-save-on-exit`,
-  `@persist-auto-restore`).
+  `@persist-auto-restore`), and of everything when tmux starts
+  (`@persist-startup-restore`, off by default).
 - Snapshots older than 7 days are erased automatically. Change the window
   with `set -g @persist-delete-backup-after '<days>'`. The latest snapshot of each
   session is always kept, however old it is.

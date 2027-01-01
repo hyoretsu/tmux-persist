@@ -157,7 +157,8 @@ load_snapshot() { # snapshot file
 			print "window", $3 + 0, active, (flags ~ /-/), layout, automatic, text(name)
 		}
 		$1 == "grouped_session" && $4 ~ /^:[0-9]*$/ && $5 ~ /^:[0-9]*$/ { print "group", substr($4, 2), substr($5, 2), $3 }
-	' "$PERSIST_STAGING/layout" > "$LAYOUT" ) && [ -s "$LAYOUT" ]
+	' "$PERSIST_STAGING/layout" > "$LAYOUT" ) || return 2
+	[ -s "$LAYOUT" ]
 }
 
 layout_lines() { # pane|window|group
@@ -690,6 +691,7 @@ restore_session() { # [session with the snapshot] [original]
 
 	[ ! -L "$(last_session_file "$snapshot_of")" ] || had_link="true"
 	file="$(snapshot_last "$snapshot_of")"
+	status=$?
 	if [ -z "$file" ] && [ "$had_link" != "true" ]; then
 		release_untouched
 		handled
@@ -702,8 +704,12 @@ restore_session() { # [session with the snapshot] [original]
 		handled
 		return 0
 	fi
-	[ -n "$file" ] && load_snapshot "$file"
-	status=$?
+	if [ -n "$file" ]; then
+		load_snapshot "$file"
+		status=$?
+	elif [ -L "$(last_session_file "$snapshot_of")" ]; then
+		status=2   # a link to a missing file stays only if there was no space to repair it
+	fi
 	if [ "$status" -ne 0 ]; then
 		remove_work_folder
 		report_not_loaded "$snapshot_of" "$status"

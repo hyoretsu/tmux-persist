@@ -45,16 +45,6 @@ stop_file() { # reason
 	case "$TEST_SOCKET" in persist-test-[0-9]*) tmuxp kill-server 2>/dev/null ;; esac
 	exit 1
 }
-# A folder of this user that a test made with mktemp, or "persist" in one.
-is_test_folder() { # folder
-	case "$1" in /*) ;; *) return 1 ;; esac
-	[ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ] || return 1
-	case "${1##*/}" in
-		persist-test.??????|persist-work.??????|pw.??????) ;;
-		persist) case "${1%/*}" in */pw.??????) is_test_folder "${1%/*}" ;; *) return 1 ;; esac ;;
-		*) return 1 ;;
-	esac
-}
 # Sets $made_folder. bash 3.2 stays where it is at "cd" with an empty argument, so the
 # result of mktemp is checked first.
 make_test_folder() { # persist-test|persist-work

@@ -38,10 +38,17 @@ new_test_folder() { # variable to set
 		{ echo "could not make a test folder (got '$made')" >&2; exit 1; }
 	printf -v "$1" '%s' "$made"
 }
+# A folder of this user that mktemp made for a test, or "persist" in one of restores. The
+# path may lead through links, as $TMPDIR does on macOS, but the folder itself is none.
 is_test_folder() { # path
-	[ -n "$1" ] && [ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ] &&
-		[[ "$1" == "$TEST_TMP"/persist-test.[a-zA-Z0-9][a-zA-Z0-9][a-zA-Z0-9][a-zA-Z0-9][a-zA-Z0-9][a-zA-Z0-9] ]] &&
-		[ "$(cd "$1" && pwd -P)" = "$1" ]
+	local parent="${1%/*}" name="${1##*/}"
+	[[ "$1" == /* ]] && [ -d "$1" ] && [ ! -L "$1" ] && [ -O "$1" ] || return 1
+	if [[ "$name" == persist ]]; then
+		[[ "$parent" == */pw.* ]] && is_test_folder "$parent"
+		return
+	fi
+	[[ "$name" =~ ^(persist-test|persist-work|pw)\.[a-zA-Z0-9]{6}$ ]] &&
+		[ "$(cd "$parent/" && pwd -P)" = "$TEST_TMP" ]
 }
 remove_test_folder() { # path
 	is_test_folder "$1" || { echo "not a test folder, so not removed: '$1'" >&2; exit 1; }

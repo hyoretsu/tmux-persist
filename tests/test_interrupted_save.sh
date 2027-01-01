@@ -304,7 +304,7 @@ assert_file "$last" "pruning: a dropped save keeps the session's old snapshot"
 assert_file "$TEST_PERSIST_DIR/old_last" "pruning: a dropped save keeps its last pointer"
 assert_no_file "$old" "pruning: the other sessions are pruned"
 
-# --- the server is replaced during the save, with a session of the same name ---
+# --- the server is replaced during the save, with a session of the same name and id ---
 tmuxp new-session -d -s again
 show again: IMPORTANT
 save again
@@ -313,11 +313,16 @@ tmuxp set -g @persist-delete-backup-after 365
 touch_days_ago 30 "$TEST_PERSIST_DIR/$(readlink "$TEST_PERSIST_DIR/zz_last")"
 before="$(state)"
 next_second
+again_id="$(tmuxp list-sessions -F '#{session_name} #{session_id}' | sed -n 's/^again //p')"
 arm "list-windows -t $(target again) -F window*" "tmux \"\$@\"; tmux kill-server
-	for i in {1..100}; do tmux -f /dev/null new-session -d -s again 2>/dev/null && break; /bin/sleep 0.1; done
+	for i in {1..100}; do tmux -f /dev/null new-session -d -s first 2>/dev/null && break; /bin/sleep 0.1; done
+	for ((i = 1; i < ${again_id#?}; i++)); do tmux new-session -d -s next; tmux kill-session -t next; done
+	tmux new-session -d -s again
+	tmux list-sessions -F '#{session_id} #{session_name}' > '$BIN_DIR/sessions'
 	tmux set -g @persist-dir '$TEST_PERSIST_DIR'; exit"
 save_outside again
 fired "server is replaced"
+assert_eq "$(\grep ' again$' "$BIN_DIR/sessions")" "$again_id again" "server is replaced: the new session has the old one's id"
 assert_unchanged "$before" "server is replaced: nothing in the persist dir changed"
 
 teardown

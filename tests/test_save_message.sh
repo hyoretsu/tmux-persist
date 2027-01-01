@@ -7,7 +7,8 @@ source "$(dirname "$0")/helpers/test_helpers.sh"
 # A stand-in for tmux, found first in $PATH by the plugin's scripts only.
 #   - Right before the windows of the session in "close" are listed, that session is
 #     killed, so its save is dropped.
-#   - With "no-list", the sessions can't be listed.
+#   - With "no-list", the sessions can't be listed, or only the first lines in it are.
+#   - The sessions in "only" are listed as if they were all.
 #   - With "slow", the spinner's messages take a while, and "order" gets every message.
 #   - tmux kills a "#()" job when the client that started it exits, so clients that
 #     show a "not saved" message are held.
@@ -23,7 +24,11 @@ if [ -e "$BIN_DIR/close" ]; then
 	fi
 fi
 if [ -e "$BIN_DIR/no-list" ] && [[ "\$1 \$3" == "list-sessions #{session_name}" ]]; then
+	cat "$BIN_DIR/no-list"
 	exit 1
+fi
+if [ -e "$BIN_DIR/only" ] && [[ "\$1 \$3" == "list-sessions #{session_name}" ]]; then
+	exec cat "$BIN_DIR/only"
 fi
 if [[ "\$1" == display-message ]] && [ -e "$BIN_DIR/slow" ]; then
 	[[ "\$*" != *Saving...* ]] || sleep 0.6
@@ -175,7 +180,7 @@ assert_file "$TEST_PERSIST_DIR/-dash_last" "name with a dash: has a last pointer
 tmuxp kill-session -t =-dash
 
 # --- a user hook that exits ends only that session's save ---
-for status_of_hook in 0 1; do
+for status_of_hook in 0 1 42 43; do
 	tmuxp set -g @persist-hook-post-save-layout "f() { \\grep -q \"\$(printf 'window\\tzz\\t')\" \"\$1\" && exit $status_of_hook; }; f"
 	before="$(readlink "$TEST_PERSIST_DIR/work_last") $(readlink "$TEST_PERSIST_DIR/zz_last")"
 	next_second
@@ -187,6 +192,13 @@ for status_of_hook in 0 1; do
 	assert_dropped "hook exits with $status_of_hook, single" zz
 	assert_no_file "$TEST_PERSIST_DIR/save" "hook exits with $status_of_hook: no staging files are left"
 done
+tmuxp set -g @persist-hook-post-save-layout 'f() { cat >/dev/null; }; f'
+before="$(readlink "$TEST_PERSIST_DIR/work_last") $(readlink "$TEST_PERSIST_DIR/zz_last")"
+next_second
+run_save all
+assert_saved "hook reads its input"
+assert_ne "$(readlink "$TEST_PERSIST_DIR/work_last")" "${before% *}" "hook reads its input: the first session is saved"
+assert_ne "$(readlink "$TEST_PERSIST_DIR/zz_last")" "${before#* }" "hook reads its input: the last session is saved"
 tmuxp set -g @persist-hook-post-save-layout 'f() { : > "$1"; }; f'
 before="$(readlink "$TEST_PERSIST_DIR/work_last")"
 run_save work
@@ -205,6 +217,11 @@ run_save all
 rm -f "$BIN_DIR/no-list"
 assert_eq "$saved" "0" "sessions can't be listed: does not say saved"
 assert_contains "$dropped" "not saved" "sessions can't be listed: says not saved"
+echo work > "$BIN_DIR/no-list"
+run_save all
+rm -f "$BIN_DIR/no-list"
+assert_eq "$saved" "0" "only some sessions can be listed: does not say saved"
+assert_contains "$dropped" "not saved" "only some sessions can be listed: says not saved"
 
 # --- the spinner ---
 : > "$BIN_DIR/slow"
@@ -247,6 +264,19 @@ before="$(messages persist)$(messages nnamed)$(messages environment)"
 run_save quiet all
 run_save quiet "$unnamed"
 assert_eq "$(messages persist)$(messages nnamed)$(messages environment)" "$before" "quiet, unnamed session opted out: no message"
+
+# ... and that is all there is: nothing was saved, and no old snapshot is deleted
+old="$TEST_PERSIST_DIR/${unnamed}_20200101T000000.tgz"
+: > "$old"
+ln -fs "${old##*/}" "$TEST_PERSIST_DIR/${unnamed}_last"
+touch_days_ago 30 "$old"
+run_save all
+assert_file "$old" "all, with an unnamed session opted out: its old snapshot stays"
+echo "$unnamed" > "$BIN_DIR/only"
+run_save all
+rm -f "$BIN_DIR/only"
+assert_dropped "only unnamed sessions, opted out" "$unnamed"
+assert_contains "$dropped" "@persist-save-unnamed is off" "only unnamed sessions, opted out: says why"
 
 detach_all_control_clients
 teardown

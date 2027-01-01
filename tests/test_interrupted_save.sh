@@ -69,6 +69,7 @@ tmuxp split-window -d -t work:2
 tmuxp new-session -d -s work-b -t work
 tmuxp new-session -d -s zz
 show work: BEFORE
+show work:0.1 BEFORE   # only panes with output are captured
 show zz: BEFORE_ZZ
 save all
 assert_eq "$(count work pane) $(count work window)" "5 3" "first save: every pane and window"
@@ -145,6 +146,19 @@ check_call_fails() { # label pattern
 	assert_contains "$(contents work 0.0)" "CALL_$round" "$1 fails once: saved with its contents"
 	assert_eq "$(count work pane) $(count work window)" "5 3" "$1 fails once: saved completely"
 }
+check_format_fails() { # format
+	tmuxp set -g @persist-snapshot-format "$1"
+	show work: "FORMAT_$1"
+	before="$(state)"
+	next_second
+	arm 'show-option -gqv @persist-snapshot-format' "$fail"
+	save work
+	fired "the format ($1)"
+	assert_unchanged "$before" "the format ($1) fails: nothing in the persist dir changed"
+	tmuxp set -gu @persist-snapshot-format
+}
+check_format_fails separate
+check_format_fails together
 check_call_fails "the capture of a pane"      "capture-pane -epJ * -t $(pane_id work:0.0)"
 check_call_fails "the cursor position"        "display -p -t $(pane_id work:0.0) -F #{cursor_y}"
 check_call_fails "the list for the contents"  'list-panes -s -t work: -F #{pane_id}*#{history_size}*'
@@ -176,14 +190,12 @@ assert_unchanged "$before" "the staged layout is of another session: nothing in 
 # without the folder's name, nothing may go to the default one
 socket="$(tmuxp display-message -p -t work: '#{socket_path}')"
 save_outside() { env -u XDG_DATA_HOME HOME="$BIN_DIR/home" PATH="$BIN_DIR:$PATH" TMUX="$socket,1,0" "$PLUGIN_DIR/scripts/save.sh" quiet "$1" 2>/dev/null; }
-if [ -n "$socket" ]; then   # tmux 2.2 and later
-	mkdir "$BIN_DIR/home"
-	arm 'show-option -gqv @persist-dir' "$fail"
-	save_outside work
-	fired "the folder option"
-	assert_eq "$(find "$BIN_DIR/home" -name '*_last')" "" "the folder option fails: nothing is saved elsewhere"
-	rm -r "$BIN_DIR/home"
-fi
+mkdir "$BIN_DIR/home"
+arm 'show-option -gqv @persist-dir' "$fail"
+save_outside work
+fired "the folder option"
+assert_eq "$(find "$BIN_DIR/home" -name '*_last')" "" "the folder option fails: nothing is saved elsewhere"
+rm -r "$BIN_DIR/home"
 
 # --- a session that never stops changing is saved all the same ---
 tmuxp new-session -d -s busy
@@ -194,7 +206,7 @@ rm -f "$BIN_DIR/armed"
 assert_contains "$(contents busy 0.0)" "BUSY_MARK" "windows open all the time: saved with its contents"
 [ "$(count busy pane)" -gt 1 ] && _ok "windows open all the time: saved with the new ones" || _ko "windows open all the time: saved with the new ones"
 for i in 1 2 3; do tmuxp split-window -d -t busy:0; tmuxp select-layout -t busy:0 tiled >/dev/null; done
-show busy:0.0 BUSY_AGAIN
+for pane in $(tmuxp list-panes -s -t busy: -F "#{pane_id}"); do show "$pane" BUSY_AGAIN; done
 next_second
 last_pane='$(tmux list-panes -s -t busy: -F "#{pane_id}" | tail -1)'
 arm 'capture-pane -epJ *' "$again; [ \"\${@: -1}\" != \"$last_pane\" ] || tmux kill-pane -t \"$last_pane\""
@@ -236,11 +248,9 @@ tmuxp new-session -d -s recent
 tmuxp new-window -d -t recent:2
 save 2
 assert_eq "$(count 2 pane) $(count 2 window)" "1 1" "session named like a window: saved with its own panes"
-# Old versions reject the dot, others change it to "_".
-if dotted="$(tmuxp new-session -d -P -F '#{session_name}' -s a.b 2>/dev/null)"; then
-	save all
-	assert_eq "$(count "$dotted" pane) $(count "$dotted" window)" "1 1" "session '$dotted' is saved with its pane"
-fi
+dotted="$(tmuxp new-session -d -P -F '#{session_name}' -s a.b)"   # "a_b"
+save all
+assert_eq "$(count "$dotted" pane) $(count "$dotted" window)" "1 1" "session '$dotted' is saved with its pane"
 
 # --- retention: without a server the user's settings read as their defaults ---
 tmuxp set -g @persist-delete-backup-after 365
@@ -262,6 +272,14 @@ tmuxp set -g @persist-delete-backup-after 7
 save zz
 assert_no_file "$old" "pruning: old snapshots are still deleted"
 
+# a run that saved nothing deletes nothing
+: > "$old"
+touch_days_ago 30 "$old"
+save missing
+assert_file "$old" "pruning: saving a missing session deletes nothing"
+save zz
+assert_no_file "$old" "pruning: the next save that works does"
+
 # a session that could not be saved keeps its old snapshot, others are pruned
 tmuxp new-session -d -s old
 save old
@@ -277,19 +295,20 @@ assert_file "$TEST_PERSIST_DIR/old_last" "pruning: a dropped save keeps its last
 assert_no_file "$old" "pruning: the other sessions are pruned"
 
 # --- the server is replaced during the save, with a session of the same name ---
-if [ -n "$socket" ]; then
-	tmuxp new-session -d -s again
-	show again: IMPORTANT
-	save again
-	before="$(state)"
-	next_second
-	arm 'list-windows -t again* -F window*' "tmux \"\$@\"; tmux kill-server
-		until tmux -f /dev/null new-session -d -s again 2>/dev/null; do sleep 0.1; done
-		tmux set -g @persist-dir '$TEST_PERSIST_DIR'; exit"
-	save_outside again
-	fired "server is replaced"
-	assert_unchanged "$before" "server is replaced: nothing in the persist dir changed"
-fi
+tmuxp new-session -d -s again
+show again: IMPORTANT
+save again
+# The new server has the default retention of 7 days.
+tmuxp set -g @persist-delete-backup-after 365
+touch_days_ago 30 "$TEST_PERSIST_DIR/$(readlink "$TEST_PERSIST_DIR/zz_last")"
+before="$(state)"
+next_second
+arm 'list-windows -t again* -F window*' "tmux \"\$@\"; tmux kill-server
+	for i in {1..100}; do tmux -f /dev/null new-session -d -s again 2>/dev/null && break; sleep 0.1; done
+	tmux set -g @persist-dir '$TEST_PERSIST_DIR'; exit"
+save_outside again
+fired "server is replaced"
+assert_unchanged "$before" "server is replaced: nothing in the persist dir changed"
 
 teardown
 rm -f "$BIN_DIR"/*

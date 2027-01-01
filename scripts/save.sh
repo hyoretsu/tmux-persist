@@ -379,21 +379,9 @@ stage_complete_session() {
 
 # Saves one session as a single snapshot file, "<session>_<timestamp>.tgz",
 # bundling its layout and (when enabled) its pane contents. Leaves the staging area to
-# save_or_note. Returns 0 only if the session has a snapshot of this moment, and
-# $SKIPPED_STATUS if the user chose not to save it.
+# save_or_note. Returns 0 only if the session has a snapshot of this moment.
 save_session() {
 	local session="$1"
-
-	# Skip unnamed (numeric-named) sessions, but only if the user explicitly
-	# opts out of saving them (@persist-save-unnamed off) - saved normally by
-	# default, like any other session, so nothing is ever silently dropped out
-	# of the box. Saving throwaway sessions litters the persist dir with
-	# "8_<ts>" snapshots - opting out trades that clutter for a narrow residual
-	# risk (see is_session_unnamed, variables.sh).
-	if [ "$(get_tmux_option "$save_unnamed_option" "$default_save_unnamed")" != "on" ] \
-		&& is_session_unnamed "$session"; then
-		return "$SKIPPED_STATUS"
-	fi
 
 	# The staged files must be private, but the hook below gets the user's own umask.
 	local user_umask="$(umask)"
@@ -406,37 +394,51 @@ save_session() {
 	snapshot_create "$session"
 }
 
-SAVED_STATUS=42
-SKIPPED_STATUS=43
+SAVED="false"         # whether at least one session was saved
 NOT_SAVED=""          # for the message
-SKIPPED=""            # same, for sessions that "all" left out
-UNSAVED_SESSIONS=()
+SKIPPED=""            # same, for sessions the user chose not to save
+UNSAVED_SESSIONS=()   # both kinds
 
 # Saves a session and notes the outcome. In a subshell, so that a user hook that exits
-# ends only that. It then never reaches the exit here, so it counts as not saved,
-# whatever its own status is.
+# ends only that. Whether the session was saved is told by a file, because the exit
+# status can be the hook's. Without input, or a hook could read the list of sessions.
 save_or_note() {
-	local session="$1" shown status
-	( save_session "$session"; status=$?; [ "$status" -ne 0 ] || status="$SAVED_STATUS"; exit "$status" )
-	status=$?
-	rm -rf "$(persist_dir)/save"
-	[ "$status" -eq "$SAVED_STATUS" ] && return
-	shown="'$session'"
-	if [ "$status" -ne "$SKIPPED_STATUS" ]; then
+	local session="$1" saved_file="$(persist_dir)/save/saved.$$"
+
+	# Skip unnamed (numeric-named) sessions, but only if the user explicitly
+	# opts out of saving them (@persist-save-unnamed off) - saved normally by
+	# default, like any other session, so nothing is ever silently dropped out
+	# of the box. Saving throwaway sessions litters the persist dir with
+	# "8_<ts>" snapshots - opting out trades that clutter for a narrow residual
+	# risk (see is_session_unnamed, variables.sh).
+	if [ "$(get_tmux_option "$save_unnamed_option" "$default_save_unnamed")" != "on" ] \
+		&& is_session_unnamed "$session"; then
 		UNSAVED_SESSIONS+=("$session")
-		NOT_SAVED+="${NOT_SAVED:+, }$shown"
-	elif [ "$SAVE_ALL" = "true" ]; then
-		SKIPPED+="${SKIPPED:+, }$shown"
-	else
-		NOT_SAVED="$shown (unnamed, and $save_unnamed_option is off)"
+		SKIPPED+="${SKIPPED:+, }'$session'"
+		return
 	fi
+
+	( save_session "$session" && : > "$saved_file" ) < /dev/null
+	if [ -e "$saved_file" ]; then
+		SAVED="true"
+	else
+		UNSAVED_SESSIONS+=("$session")
+		NOT_SAVED+="${NOT_SAVED:+, }'$session'"
+	fi
+	rm -rf "$(persist_dir)/save"
 }
 
 save_all() {
-	local session sessions="$SAVE_SESSION"
-	[ "$SAVE_ALL" != "true" ] || sessions="$(tmux list-sessions -F "#{session_name}" 2>/dev/null)"
+	local session sessions="$SAVE_SESSION" retention_read="false"
+	# Whatever was listed before a failure may not be all.
+	if [ "$SAVE_ALL" = "true" ] && ! sessions="$(tmux list-sessions -F "#{session_name}" 2>/dev/null)"; then
+		NOT_SAVED="tmux did not answer"
+		return
+	fi
 	# e.g. invoked with no attached client and no session arg
 	[ -n "$sessions" ] || { NOT_SAVED="no session found"; return; }
+	# Now, because another server, with other settings, could be running at the end.
+	read_retention && retention_read="true"
 
 	# Compute grouped-session info. It is needed so that panes/windows belonging
 	# to a grouped session are skipped (they share the original session's
@@ -460,9 +462,11 @@ save_all() {
 		save_or_note "$SAVE_SESSION"
 	fi
 
-	# Drop snapshots that are now too old, but not the ones of a session that could
-	# not be saved: they are all it has.
-	prune_all_old_backups "${UNSAVED_SESSIONS[@]}"
+	# Drop snapshots that are now too old, but none of a session that was to be saved
+	# and was not: they are all it has.
+	if [ "$SAVED" = "true" ] && [ "$retention_read" = "true" ]; then
+		prune_all_old_backups "${UNSAVED_SESSIONS[@]}"
+	fi
 
 	( execute_hook "post-save-all" )   # a hook that exits must not skip the message
 }
@@ -481,6 +485,8 @@ main() {
 			stop_spinner
 			if [ -n "$NOT_SAVED" ]; then
 				display_message "tmux-persist: not saved: $NOT_SAVED"
+			elif [ "$SAVED" != "true" ]; then
+				display_message "tmux-persist: not saved: $SKIPPED (unnamed, and $save_unnamed_option is off)"
 			else
 				display_message "Tmux environment saved!${SKIPPED:+ Skipped unnamed: $SKIPPED}"
 			fi

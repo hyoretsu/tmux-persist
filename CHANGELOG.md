@@ -32,8 +32,8 @@
 - An interrupted save no longer replaces a session's good snapshot. When the tmux
   server shuts down (or the session closes) while a session is being saved, the
   incomplete save is dropped and the previous snapshot stays, however old it is.
-  Old snapshots are also kept if tmux can't be asked for the retention settings.
-  Restore skips a missing or 0-byte snapshot
+  Old snapshots are also kept if tmux can't be asked for the retention settings,
+  and by a save that saved nothing. Restore skips a missing or 0-byte snapshot
   instead of failing, which could close an auto-restored session immediately.
 - A manual save that could not save a session now names it instead of showing
   "Tmux environment saved!". That includes a snapshot that could not be written

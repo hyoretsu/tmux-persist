@@ -287,8 +287,13 @@ is_session_unnamed() {
 # know the format. Restore detects the format from the files, so a snapshot saved
 # either way always restores.
 
+_SNAPSHOT_FORMAT=""
 snapshot_format() {
-	get_tmux_option "$snapshot_format_option" "$default_snapshot_format"
+	if [ -n "$_SNAPSHOT_FORMAT" ]; then
+		echo "$_SNAPSHOT_FORMAT"
+	else
+		get_tmux_option "$snapshot_format_option" "$default_snapshot_format"
+	fi
 }
 
 # File extension of the primary snapshot file for a new save.
@@ -353,6 +358,8 @@ snapshot_content_hash() {
 snapshot_create() (
 	umask 077
 	local session="$1"
+	# Read once, or the file's name and its content could end up in different formats.
+	_SNAPSHOT_FORMAT="$(snapshot_format)" || return
 	local primary="$(session_file_path "$session")"
 	local staging="$(persist_dir)/save"
 	local last="$(last_session_file "$session")"
@@ -558,13 +565,16 @@ remove_old_backups() {
 	fi
 }
 
+# Reads the retention settings. Fails if tmux could not be asked: the defaults could
+# delete snapshots that the user's own settings keep.
+read_retention() {
+	_DELETE_AFTER="$(get_tmux_option "$delete_backup_after_option" "$default_delete_backup_after")" &&
+		_MAX_SNAPSHOTS="$(get_tmux_option "$max_snapshots_option" "$default_max_snapshots")"
+}
+
 # Runs remove_old_backups for every saved session (one "<session>_last" each),
-# except for the sessions given as arguments.
+# except for the sessions given as arguments. Needs read_retention first.
 prune_all_old_backups() {
-	local delete_after max_snapshots
-	# The defaults could delete snapshots that the user's own settings keep.
-	delete_after="$(get_tmux_option "$delete_backup_after_option" "$default_delete_backup_after")" || return
-	max_snapshots="$(get_tmux_option "$max_snapshots_option" "$default_max_snapshots")" || return
 	shopt -s nullglob
 	local link session kept
 	for link in "$(persist_dir)/"*_last; do
@@ -576,7 +586,7 @@ prune_all_old_backups() {
 		for kept in "$@"; do
 			[ "$kept" = "$session" ] && continue 2
 		done
-		remove_old_backups "$session" "$delete_after" "$max_snapshots"
+		remove_old_backups "$session" "$_DELETE_AFTER" "$_MAX_SNAPSHOTS"
 	done
 }
 

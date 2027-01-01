@@ -206,8 +206,8 @@ wait_done 1
 tmuxp set-hook -gu session-closed
 assert_only_saved "session-closed hook" _bootstrap all work
 
-# --- a save that nobody is there to read the message of: still exit code 0, or
-# run-shell reports an error ---
+# --- a save or restore that nobody is there to read the message of: still exit code 0,
+# or run-shell reports an error ---
 tmuxp set -g @persist-hook-post-save-all ""
 detach_clients
 assert_eq "$(tmuxp list-clients)" "" "no client: nobody is attached"
@@ -225,6 +225,19 @@ unnamed="$(tmuxp new-session -d -P -F '#{session_name}' cat)"
 run_script save.sh "$unnamed"
 assert_eq "$(state_of "$unnamed")" "" "no client, session not saved: nothing is stored"
 assert_eq "$status" "0" "no client, session not saved: exit code"
+
+new_own foo 18; wait_for_own "$id" 18
+run_script save.sh quiet foo
+tmuxp kill-session -t "$id:"
+assert_file "$TEST_PERSIST_DIR/foo_last" "no client, restore.sh foo: has a snapshot"
+run_script restore.sh foo
+assert_eq "$status" "0" "no client, restore.sh foo: exit code"
+assert_no_file "$TEST_PERSIST_DIR/missing_last" "no client, restore.sh missing: has no snapshot"
+run_script restore.sh missing
+assert_eq "$status" "0" "no client, restore.sh missing: exit code"
+run_script restore.sh all
+assert_eq "$status" "0" "no client, restore.sh all: exit code"
+assert_eq "$(tmuxp list-clients)" "" "no client: still nobody is attached"
 
 teardown
 remove_test_folder "$RUN_DIR"

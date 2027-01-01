@@ -171,6 +171,35 @@ finish_run A
 assert_restored mine "$label"
 end_case "$label"
 
+# --- next to a save, which deletes work folders older than an hour ---
+# Older versions packed the folder itself, as ".". When GNU tar unpacks that, the work
+# folder gets its old time. The tar of macOS leaves the time alone, so this does the same
+# there, unless the call names what to unpack.
+cat > "$WORK/time-of-dot" <<EOF
+archive="\$2"
+while [ "\$#" -gt 2 ] && [ "\$1" != -C ]; do shift; done
+if [ "\$#" -eq 2 ] && "\$SI_REAL_tar" tzf "\$archive" | /usr/bin/grep -qx '\./'; then
+	"\$SI_REAL_touch" -r "$WORK/made" "\$2"
+fi
+EOF
+for entries in . "./layout ./pane_contents"; do
+	label="archive of $entries, two hours old, next to a save"
+	start_case
+	saved_session mine
+	touch_seconds_ago 7200 "$WORK/made/pane_contents" "$WORK/made"
+	tar czf "$DIR/$made" -C "$WORK/made" $entries
+	assert_eq "$(tar tzf "$DIR/$made" | grep -cx '\./')" "$([ "$entries" = . ] && echo 1 || echo 0)" "$label: as an older version or as today"
+	si_act A after 'tar x* -C *' "$WORK/time-of-dot"
+	hold_second_window A mine quiet
+	run B "$SAVE" quiet _bootstrap
+	assert_contains "$(last_of _bootstrap)" "_bootstrap_" "$label: the save ran"
+	assert_one_folder "$label"
+	si_go window_A
+	finish_run A
+	assert_restored mine "$label"
+	end_case "$label"
+done
+
 # --- folders that are not the restore's own ---
 # A restore that a hook of a save starts can find the save's work folder in its
 # environment.

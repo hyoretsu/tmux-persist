@@ -50,7 +50,7 @@ from_inside_a_pane() {
 	named_snapshot plain plain
 	named_snapshot 'a#{pid}' format
 	options="$(tmuxp show-options -t home:)"
-	type_line "$pane" "[ -n \"\$TMUX\" ] && $RESTORE quiet all; echo ended > $WORK/ended"
+	type_line "$pane" "[ -n \"\$TMUX\" ] && PATH='$SI_DIR/bin':\$PATH $RESTORE quiet all; echo ended > $WORK/ended"
 	poll_until 30 test -e "$WORK/ended" || _ko "$label: the restore ends"
 	assert_named plain plain "$label, plain"
 	assert_named 'a#{pid}' format "$label, a#{pid}"

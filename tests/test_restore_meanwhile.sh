@@ -7,6 +7,8 @@ source "$(dirname "$0")/helpers/stand_ins.sh"
 source "$(dirname "$0")/helpers/save_fixture.sh"
 source "$(dirname "$0")/helpers/restore_fixture.sh"
 
+pane_of_window() { list_panes_of "$1" '#{window_index} #{pane_id}' | sed -n "s/^$2 //p"; } # session window
+
 # --- a restored pane that the user has started to use ---
 program_in_new_pane() {
 	local label="the user starts a program in a restored pane"
@@ -28,42 +30,75 @@ program_in_new_pane() {
 	end_case "$label"
 }
 
+# In the second pane, while the command of the first is typed.
+program_while_typing() {
+	local label="the user starts a program while another pane's command is typed"
+	two_window_snapshot used
+	si_hold typing used before 'tmux *send-keys*prog used_0*'
+	start_restore_run used quiet used
+	if held_at typing; then
+		pane="$(pane_of_window used 1)"
+		wait_prompt "$pane"
+		run_program "$pane" live
+		note_pane used "$pane" "$job"
+		si_go typing
+	fi
+	finish_run used
+	assert_started_once "$label" used_0
+	assert_eq "$(lines_read_by live)" 0 "$label: nothing is typed into it"
+	assert_survives used "$label: the pane is unchanged"
+	assert_started used_1 0 "$label: the saved program of that pane is not started"
+	end_case "$label"
+}
+
 # --- another server that uses the same session id ---
 _server_gone() { _ended "$SERVER_PID"; }
 id_on_another_server() {
-	local label="another server has the id of the new session" first_id try
-	lone_snapshot late
-	si_hold created late after 'tmux *new-session*'
-	start_restore_run late quiet late
-	if held_at created; then
-		first_id="$(id_of late)"
-		tmuxp kill-server
-		poll_until 10 _server_gone || _ko "setup: the server ends"
-		start_server
-		for try in {1..50}; do
-			new_idle other
-			[ "$(id_of other)" != "$first_id" ] || break
-			tmuxp kill-session -t "$(id_of other):"
-		done
-		run_program "$pane" live
-		note_pane other "$pane" "$job"
-		assert_eq "$(id_of other)" "$first_id" "setup: the same id"
-		si_go created
-	fi
-	finish_run late
-	assert_eq "$(session_names)" "_bootstrap other " "$label: that session is kept"
-	assert_survives other "$label: its pane is unchanged"
-	end_case "$label"
+	local name label first_id try before
+	for name in other late; do
+		label="another server has the id of the new session, named $name"
+		begin_snapshot late
+		add_window 3 saved 1 '*'
+		add_pane 3 0 "prog saved_late" "" 1 titled
+		end_snapshot
+		si_hold created late after 'tmux *new-session*'
+		start_restore_run late quiet late
+		if held_at created; then
+			first_id="$(id_of late)"
+			tmuxp kill-server
+			poll_until 10 _server_gone || _ko "setup: the server ends"
+			start_server
+			for try in {1..50}; do
+				new_idle "$name"
+				[ "$(id_of "$name")" != "$first_id" ] || break
+				tmuxp kill-session -t "$(id_of "$name"):"
+			done
+			run_program "$pane" live
+			note_pane other "$pane" "$job"
+			assert_eq "$(id_of "$name")" "$first_id" "setup: the same id"
+			before="$(fingerprint)"
+			si_go created
+		fi
+		finish_run late
+		assert_survives other "$label: its pane is unchanged"
+		assert_eq "$(fingerprint)" "$before" "$label: nothing is changed"
+		end_case "$label"
+	done
 }
 
 # --- once more, after the restored program has ended ---
 restored_again() {
 	local label how state
-	for how in "by name" all key; do
+	for how in "by name" all key "in a session of the user"; do
 		label="restored again, $how"
 		lone_snapshot again
+		if [ "$how" = "in a session of the user" ]; then
+			new_idle again
+			note_pane old "$pane"
+		fi
 		restore_run first quiet again
 		wait_started saved_again
+		[ "$how" != "in a session of the user" ] || assert_removed old "$label: the first restore replaces the pane"
 		pane="$(live_panes again)"
 		tmuxp send-keys -t "$pane" C-d
 		wait_prompt "$pane"
@@ -71,7 +106,7 @@ restored_again() {
 		state="$(state_of again)"
 		assert_contains "$state" "done-" "$label: the first restore is complete"
 		case "$how" in
-			"by name") restore_run second quiet again ;;
+			"by name"|"in a session of the user") restore_run second quiet again ;;
 			all) restore_run second quiet all ;;
 			key) start_client again; restore_by_key "$label"; end_client ;;
 		esac
@@ -135,19 +170,39 @@ EOF
 	chmod +x "$WORK/bin/cat" "$WORK/bin/cp"
 }
 _no_text_files() { [ -z "$(find "$DIR" -name 'pane-*' 2>/dev/null)" ]; }
+shows_text() { screen "$(pane_of_window full "$1")" | grep -qx "OWN_full_$1"; } # window
 disk_full() {
-	local label="the disk is full when the texts are copied"
-	two_window_snapshot full
-	write_full_disk
-	: > "$WORK/disk-full"
-	restore_run full quiet full
-	[ -s "$WORK/disk-full" ] && _ok "setup: a copy failed" || _ko "setup: a copy failed"
-	rm "$WORK/disk-full" "$WORK/bin/cat" "$WORK/bin/cp"
-	assert_says full full "$label: the session is reported"
-	assert_eq "$(state_of full)" unfinished "$label: the state is unfinished"
-	poll_until 5 _no_text_files
-	assert_eq "$(find "$DIR" -name 'pane-*' | wc -l | tr -d ' ')" 0 "$label: no file with text is left"
-	end_case "$label"
+	local label which windows window copied
+	for which in "a new session" "a live session"; do
+		label="the disk is full when the texts are copied, $which"
+		windows="0 1"
+		two_window_snapshot full
+		if [ "$which" = "a live session" ]; then
+			windows=1
+			new_idle full
+			run_program "$pane" live
+			note_pane full "$pane" "$job"
+		fi
+		write_full_disk
+		: > "$WORK/disk-full"
+		restore_run full quiet full
+		copied="$(cat "$WORK/disk-full")"
+		rm "$WORK/disk-full" "$WORK/bin/cat" "$WORK/bin/cp"
+		for window in $windows; do assert_started_once "$label" "full_$window"; done
+		[ "$windows" != 1 ] || assert_survives full "$label: the old pane is unchanged"
+		if [ -n "$copied" ]; then
+			assert_says full full "$label: the session is reported"
+			assert_eq "$(state_of full)" unfinished "$label: the state is unfinished"
+		else
+			# A text can also get its place without a copy, for example by a move.
+			for window in $windows; do
+				poll_until 5 shows_text "$window" && _ok "$label: no copy, text $window" || _ko "$label: no copy, text $window"
+			done
+		fi
+		poll_until 5 _no_text_files
+		assert_eq "$(find "$DIR" -name 'pane-*' | wc -l | tr -d ' ')" 0 "$label: no file with text is left"
+		end_case "$label"
+	done
 }
 
 # --- a window that the user zooms ---
@@ -176,6 +231,6 @@ window_zoomed() {
 
 restore_setup
 assert_ps_works
-run_cases program_in_new_pane id_on_another_server restored_again old_pane_goes_away disk_full window_zoomed
+run_cases program_in_new_pane program_while_typing id_on_another_server restored_again old_pane_goes_away disk_full window_zoomed
 restore_teardown
 finish

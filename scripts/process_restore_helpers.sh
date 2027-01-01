@@ -13,7 +13,7 @@ restore_pane_process() {
 	local window_number="$3"
 	local pane_index="$4"
 	local dir="$5"
-	local command
+	local command inline_strategy
 	if _process_should_be_restored "$pane_full_command" "$session_name" "$window_number" "$pane_index"; then
 		# Purely cosmetic (so an attached client visually follows along as
 		# processes relaunch pane by pane) - send-keys below already targets
@@ -30,28 +30,109 @@ restore_pane_process() {
 			tmux select-pane -t "$pane_index"
 		fi
 
-		local inline_strategy="$(_get_inline_strategy "$pane_full_command")" # might not be defined
+		# The pane's shell parses what is typed below, so every part that comes
+		# from the snapshot is quoted. Only inline strategies, which the user
+		# wrote, are typed as they are. A command that can't be typed safely is
+		# not restored.
+		inline_strategy="$(_get_inline_strategy "$pane_full_command")" || return # might not be defined
 		if [ -n "$inline_strategy" ]; then
 			# inline strategy exists
 			# check for additional "expansion" of inline strategy, e.g. `vim` to `vim -S`
 			if _strategy_exists "$inline_strategy"; then
 				local strategy_file="$(_get_strategy_file "$inline_strategy")"
-				local inline_strategy="$($strategy_file "$pane_full_command" "$dir")"
+				inline_strategy="$("$strategy_file" "$pane_full_command" "$dir")"
+				inline_strategy="$(_quote_saved_words "$inline_strategy" "$pane_full_command")" || return
 			fi
 			command="$inline_strategy"
 		elif _strategy_exists "$pane_full_command"; then
 			local strategy_file="$(_get_strategy_file "$pane_full_command")"
-			local strategy_command="$($strategy_file "$pane_full_command" "$dir")"
-			command="$strategy_command"
+			local strategy_command="$("$strategy_file" "$pane_full_command" "$dir")"
+			command="$(_quote_saved_words "$strategy_command" "$pane_full_command")" || return
 		else
-			# just invoke the raw command
-			command="$pane_full_command"
+			# just invoke the saved command
+			command="$(_quote_saved_words "$pane_full_command" "$pane_full_command")" || return
 		fi
-		tmux send-keys -t "${session_name}:${window_number}.${pane_index}" "$command" "C-m"
+		# "-l" and "--": the text is never read as a key name or an option
+		tmux send-keys -t "${session_name}:${window_number}.${pane_index}" -l -- "$command"
+		tmux send-keys -t "${session_name}:${window_number}.${pane_index}" "C-m"
 	fi
 }
 
 # private functions below
+
+# Prints $1, text taken from the saved command $2, so that any shell (bash, zsh,
+# fish, dash, tcsh) reads each word literally. Words made only of safe characters
+# are printed as they are.
+#
+# Fails on control characters: typed into a pane they are key presses, whatever
+# the quotes around them. So are the bytes of other non-ASCII characters where the
+# locale is not UTF-8, e.g. tcsh deletes a word on the second byte of "\303\210".
+#
+# The save strategies lose the original quotes, so words are split at spaces. The
+# exception is linux_procfs, which saves bash's "%q " output. If $2 looks like
+# that, $1 is unescaped. Whichever way the text is read, every word is checked and
+# quoted the same.
+_quote_saved_words() {
+	printf '%s\n' "$2" "$1" | LC_ALL=C awk -v charmap="$(locale charmap 2>/dev/null)" '
+		function end_word(   i, c, quoted, rest) {
+			if (!in_word) return
+			rest = word
+			if (charmap == "UTF-8") {
+				# Complete characters only: a shell reads the bytes of any other
+				# sequence one by one. \302\200 to \302\237 are control characters.
+				gsub(/\302[\240-\277]|[\303-\337][\200-\277]/, " ", rest)
+				gsub(/\340[\240-\277][\200-\277]|\355[\200-\237][\200-\277]|[\341-\354\356\357][\200-\277][\200-\277]/, " ", rest)
+				gsub(/\360[\220-\277][\200-\277][\200-\277]|[\361-\363][\200-\277][\200-\277][\200-\277]|\364[\200-\217][\200-\277][\200-\277]/, " ", rest)
+			}
+			if (rest ~ /[\001-\037\177-\377]/) failed = 1
+			# Unsafe only in some places: "=" and "%" first in a word, "=" in the
+			# command name (an assignment), "==" and ":=" (zsh).
+			if (word ~ /^[A-Za-z0-9_@%+=:,.\/-]+$/ && word !~ /^[=%]|==|:=/ && (count || word !~ /=/)) {
+				quoted = word
+			} else {
+				# \047 is a single quote. fish reads backslashes inside single
+				# quotes and tcsh reads "!" there, so both go outside, escaped.
+				for (i = 1; i <= length(word); i++) {
+					c = substr(word, i, 1)
+					quoted = quoted (index("\047\\!", c) ? "\047\\" c "\047" : c)
+				}
+				quoted = "\047" quoted "\047"
+			}
+			line = line (count++ ? " " : "") quoted
+			word = ""
+			in_word = 0
+		}
+		NR == 1 {
+			escaped = /^((\\[] !"#$&\047()*,;<>?[\\^`{|}~]|\$\047([^\047\\]|\\.)*\047|\047\047|[^] !"$&\047()*;<>?[\\^`{|}])+ )+$/
+			next
+		}
+		NR > 2 { failed = 1; exit }
+		{
+			for (i = 1; i <= length($0); i++) {
+				c = substr($0, i, 1)
+				if (c == " " && !ansi) { end_word(); continue }
+				in_word = 1
+				if (escaped && c == "\\") {
+					c = substr($0, ++i, 1)
+					# In $\047...\047 only bytes from \200 and punctuation are
+					# accepted: the others are control characters.
+					if (ansi && substr($0, i, 3) ~ /^[23][0-7][0-7]$/) {
+						c = sprintf("%c", c * 64 + substr($0, i + 1, 1) * 8 + substr($0, i + 2, 1))
+						i += 2
+					} else if (ansi && c !~ /[\\\047"?]/) { failed = 1; exit }
+				} else if (escaped && c == "$" && !ansi) {
+					ansi = 1; i++; c = ""
+				} else if (escaped && c == "\047") {
+					ansi = 0; c = "" # the end of it, or half of an empty word
+				}
+				word = word c
+			}
+			if (ansi) failed = 1
+			end_word()
+		}
+		END { if (failed) exit 1; print line }
+	'
+}
 
 _process_should_be_restored() {
 	local pane_full_command="$1"
@@ -86,7 +167,9 @@ _restore_all_processes() {
 _process_on_the_restore_list() {
 	local pane_full_command="$1"
 	# TODO: make this work without eval
-	eval set $(_restore_list)
+	set -f # "*" in an inline strategy is not a file name pattern
+	eval set -- $(_restore_list)
+	set +f
 	local proc
 	local match
 	for proc in "$@"; do
@@ -141,7 +224,9 @@ _get_command_arguments() {
 	if _proc_starts_with_tildae "$match"; then
 		match="$(remove_first_char "$match")"
 	fi
-	echo "$pane_full_command" | sed "s,^.*${match}[^ ]* *,,"
+	# The delimiter is a control character, as $match may contain any other.
+	local delimiter=$'\002'
+	printf '%s\n' "$pane_full_command" | sed "s${delimiter}^.*${match}[^ ]* *${delimiter}${delimiter}"
 }
 
 _get_proc_restore_command() {
@@ -150,9 +235,17 @@ _get_proc_restore_command() {
 	local match="$3"
 	local restore_element="$(_get_proc_restore_element "$proc")"
 	if [[ "$restore_element" =~ " ${inline_strategy_arguments_token}" ]]; then
-		# replaces "%" with command arguments
-		local command_arguments="$(_get_command_arguments "$pane_full_command" "$match")"
-		echo "$restore_element" | sed "s,${inline_strategy_arguments_token},${command_arguments},"
+		# replaces "*" with command arguments
+		local command_arguments
+		command_arguments="$(_get_command_arguments "$pane_full_command" "$match")" || return
+		command_arguments="$(_quote_saved_words "$command_arguments" "$pane_full_command")" || return
+		local before="${restore_element%%"$inline_strategy_arguments_token"*}"
+		local after="${restore_element#*"$inline_strategy_arguments_token"}"
+		# Quotes don't protect the arguments if "*" may itself be inside quotes.
+		case "$command_arguments" in
+			*\'*) case "$before" in *[\'\"\`\\]*) return 1 ;; esac ;;
+		esac
+		printf '%s\n' "${before}${command_arguments}${after}"
 	else
 		echo "$restore_element"
 	fi
@@ -176,14 +269,16 @@ _proc_starts_with_tildae() {
 _get_inline_strategy() {
 	local pane_full_command="$1"
 	# TODO: make this work without eval
-	eval set $(_restore_list)
+	set -f # "*" in an inline strategy is not a file name pattern
+	eval set -- $(_restore_list)
+	set +f
 	local proc
 	local match
 	for proc in "$@"; do
 		if [[ "$proc" =~ "$inline_strategy_token" ]]; then
 			match="$(_get_proc_match_element "$proc")"
 			if _proc_matches_full_command "$pane_full_command" "$match"; then
-				echo "$(_get_proc_restore_command "$pane_full_command" "$proc" "$match")"
+				_get_proc_restore_command "$pane_full_command" "$proc" "$match" || return
 			fi
 		fi
 	done
@@ -203,17 +298,25 @@ _strategy_exists() {
 _get_command_strategy() {
 	local pane_full_command="$1"
 	local command="$(_just_command "$pane_full_command")"
-	local strategy="$(get_tmux_option "${restore_process_strategy_option}${command}" "")"
+	local strategy="$(_get_strategy_option "$command")"
 	if [ -z "$strategy" ]; then
 		# Fall back to the executable's basename so an absolute-path launch
 		# (exec-wrapper packaging) resolves the strategy registered for the
 		# bare command name (e.g. `claude` -> `claude_session.sh`).
 		local command_basename="$(_command_basename "$pane_full_command")"
 		if [ "$command_basename" != "$command" ]; then
-			strategy="$(get_tmux_option "${restore_process_strategy_option}${command_basename}" "")"
+			strategy="$(_get_strategy_option "$command_basename")"
 		fi
 	fi
 	echo "$strategy"
+}
+
+# tmux expands formats in an option's name, so "#(cmd)" in it runs cmd.
+_get_strategy_option() {
+	case "$1" in
+		*[!A-Za-z0-9_./+@-]*) ;;
+		*) get_tmux_option "${restore_process_strategy_option}$1" "" ;;
+	esac
 }
 
 _just_command() {

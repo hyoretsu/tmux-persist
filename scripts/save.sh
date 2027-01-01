@@ -73,7 +73,8 @@ pane_format() {
 	format+="${delimiter}"
 	format+="#{pane_title}"
 	format+="${delimiter}"
-	format+=":#{pane_current_path}"
+	# A directory's name can have newlines and tabs, which would add lines and fields.
+	format+=":#{s/["$'\n\t'"]/?/:pane_current_path}"
 	format+="${delimiter}"
 	format+="#{pane_active}"
 	format+="${delimiter}"
@@ -214,6 +215,8 @@ get_alternate_window_index() {
 		awk '$1 ~ /-/ { print $2; }'
 }
 
+# The original of a group is its oldest session, the one with the lowest id. Ids are
+# compared as numbers: "$10" is newer than "$9".
 dump_grouped_sessions() {
 	local current_session_group=""
 	local original_session sessions
@@ -221,8 +224,8 @@ dump_grouped_sessions() {
 	printf '%s\n' "$sessions" |
 		grep "^1" |
 		cut -c 3- |
-		sort |
-		while IFS=$d read session_group session_id session_name; do
+		LC_ALL=C sort -t "$d" -k 1,1 -k 2.2,2n |
+		while IFS=$d read -r session_group session_id session_name; do
 			if [ "$session_group" != "$current_session_group" ]; then
 				# this session is the original/first session in the group
 				original_session="$session_name"
@@ -242,33 +245,34 @@ dump_grouped_sessions() {
 dump_grouped_session_line() {
 	local session="$1"
 	echo "$GROUPED_SESSIONS_DUMP" |
-		awk -v s="$session" 'BEGIN { FS="\t" } $1 == "grouped_session" && $2 == s'
+		session="$session" awk 'BEGIN { FS="\t" } $1 == "grouped_session" && $2 == ENVIRON["session"]'
 }
 
 # translates pane pid to process command running inside a pane
 dump_panes() {
 	local full_command
 	dump_panes_raw "$1" |
-		while IFS=$d read line_type session_name window_number window_active window_flags pane_index pane_title dir pane_active pane_command pane_pid history_size; do
-			# The rest of a directory's name after a newline is no pane.
-			[ "$line_type" = "pane" ] || continue
+		while IFS=$d read -r line_type session_name window_number window_active window_flags pane_index pane_title dir pane_active pane_command pane_pid history_size; do
 			# not saving panes from grouped sessions
 			if is_session_grouped "$session_name"; then
 				continue
 			fi
 			full_command="$(pane_full_command $pane_pid)"
+			# Never saved in part: a newline or tab would also forge a layout line
+			# or field.
+			case "$full_command" in *$'\n'*|*$'\t'*) full_command="" ;; esac
 			# The path is a single tab-delimited field and restore always quotes it
 			# (`-c "$dir"`), so it is stored verbatim. It used to go through an
 			# unquoted `echo $dir`, which collapsed consecutive spaces, so a path
 			# containing them failed to restore. Paths with single spaces did restore.
 			# (tmux-resurrect#548)
-			echo "${line_type}${d}${session_name}${d}${window_number}${d}${window_active}${d}${window_flags}${d}${pane_index}${d}${pane_title}${d}${dir}${d}${pane_active}${d}${pane_command}${d}:${full_command}"
+			printf '%s\n' "${line_type}${d}${session_name}${d}${window_number}${d}${window_active}${d}${window_flags}${d}${pane_index}${d}${pane_title}${d}${dir}${d}${pane_active}${d}${pane_command}${d}:${full_command}"
 		done
 }
 
 dump_windows() {
 	dump_windows_raw "$1" |
-		while IFS=$d read line_type session_name window_id window_index window_name window_active window_flags window_layout; do
+		while IFS=$d read -r line_type session_name window_id window_index window_name window_active window_flags window_layout; do
 			[ "$line_type" = "window" ] || continue
 			# not saving windows from grouped sessions
 			if is_session_grouped "$session_name"; then
@@ -339,10 +343,7 @@ staging_failed() {
 # Prints what the staged layout has: "grouped", or its panes and windows by index.
 # Fails if it is no usable layout of session $1.
 staged_layout() {
-	local saved_name
-	# The dump functions read names without -r, which drops backslashes.
-	IFS=$d read saved_name <<< "$1"
-	SAVED_NAME="$saved_name" awk -F'\t' '
+	SAVED_NAME="$1" awk -F'\t' '
 		$1 == "grouped_session" && $3 != "" && $5 ~ /^:[0-9]+$/ { grouped = 1; print "grouped" }
 		$1 == "pane" { pane = 1; print "pane", $3, $6 }
 		$1 == "window" { window = 1; print "window", $3 }

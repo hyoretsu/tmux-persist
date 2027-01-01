@@ -68,8 +68,8 @@
 - A session that is renamed while it is being saved is saved under its new name. Before,
   it was not saved at that moment.
 - Saves no longer need a UTF-8 locale, e.g. when a scheduled job runs `save.sh`. Before,
-  nothing was saved without one, and commands with letters like `é` were saved wrongly
-  on macOS.
+  nothing was saved without one. Commands with letters like `é` are then saved correctly
+  on macOS too, if `C.UTF-8` or `en_US.UTF-8` is installed.
 - The [snippets that save when a shell exits](docs/auto_save_and_restore.md) now save
   the shell's own session, also when your terminal shows another one or none is
   attached. Copy them again to get this: the old ones work as before.

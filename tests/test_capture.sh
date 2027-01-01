@@ -3,6 +3,13 @@
 # dropped (the Ctrl-d prompt-redraw gap), kept lines and interior blanks stay.
 
 source "$(dirname "$0")/helpers/test_helpers.sh"
+
+# helpers.sh asks tmux for options as soon as it is sourced. Without $TMUX, or with a
+# broken one, that would be the developer's own server.
+setup
+TMUX="$(tmuxp display-message -p '#{socket_path},#{pid},0')"
+[ -S "${TMUX%%,*}" ] || { echo "no test server" >&2; exit 1; }
+export TMUX
 # shellcheck source=/dev/null
 source "$PLUGIN_DIR/scripts/variables.sh"
 # shellcheck source=/dev/null
@@ -173,4 +180,5 @@ ${esc}[34m╭─ a 14:01 ─╮${esc}[0m
 ${esc}[34m╰─ ─╯${esc}[0m" | strip_trailing_prompt | wc -c)"
 assert_eq "$(echo $gap0)" "0" "no blank line when nothing survives"
 
+teardown
 finish

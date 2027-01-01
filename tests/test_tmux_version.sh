@@ -4,14 +4,18 @@
 source "$(dirname "$0")/helpers/test_helpers.sh"
 
 # A stand-in for tmux, found first in $PATH by the plugin's scripts only. Its version
-# is the content of "version", and "messages" gets every message.
-BIN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/persist-test-bin.XXXXXX")"
-REAL_TMUX="$(type -P tmux)"
+# is the content of "version", and "messages" gets every message. A leading -u is not
+# counted.
+new_test_folder BIN_DIR
 cat > "$BIN_DIR/tmux" <<STUB
-#!/usr/bin/env bash
-[ "\$1" != "-V" ] || exec cat "$BIN_DIR/version"
-[ "\$1" != "display-message" ] || echo "\$*" >> "$BIN_DIR/messages"
-exec "$REAL_TMUX" "\$@"
+#!/bin/bash
+[ -z "\$SI_ACTIVE" ] || { echo "\$*" >> "$BIN_DIR/recursion"; exit 97; }
+export SI_ACTIVE=1
+call="\$1"
+[ "\$1" != -u ] || call="\$2"
+[ "\$call" != -V ] || exec /bin/cat "$BIN_DIR/version"
+[ "\$call" != display-message ] || echo "\$*" >> "$BIN_DIR/messages"
+exec "$TEST_TMUX" "\$@"
 STUB
 chmod +x "$BIN_DIR/tmux"
 
@@ -73,6 +77,6 @@ save new
 assert_file "$TEST_PERSIST_DIR/new_last" "3.2: a session is saved"
 
 teardown
-rm -f "$BIN_DIR"/*
-rmdir "$BIN_DIR"
+assert_no_file "$BIN_DIR/recursion" "the stand-in was never nested"
+remove_test_folder "$BIN_DIR"
 finish

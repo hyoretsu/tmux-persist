@@ -68,34 +68,51 @@ set_save_on_exit_hooks() {
 	fi
 }
 
+# Installs the hook that restores a new session. If it was not installed yet, or the marks
+# are not set, the sessions that exist already need a look too.
+LOOK_AT_EXISTING="false"
 set_auto_restore_hook() {
 	if [ "$(get_tmux_option "$auto_restore_option" "$default_auto_restore")" = "on" ]; then
+		if [ "$(tmux show-option -gqv "$marks_option")" != "1" ] ||
+			! tmux show-hooks -g session-created 2>/dev/null | \grep -qF "restore.sh"; then
+			LOOK_AT_EXISTING="true"
+			tmux set-option -g "$marks_option" ""
+		fi
 		# When a session is created, restore its saved contents (quietly: most new
 		# sessions have no snapshot). tmux pastes the value into a string that sh
 		# runs, so pass the session's id ("$12"), never its name. Replace, not
 		# append, to stay idempotent across config reloads.
 		tmux set-hook -g session-created \
-			"run-shell \"$CURRENT_DIR/scripts/restore.sh '_session_id=#{hook_session}' quiet\"" 2>/dev/null
+			"run-shell \"$CURRENT_DIR/scripts/restore.sh _hook '_server_pid=#{pid}' '_session_id=#{hook_session}' quiet\"" 2>/dev/null
 	else
 		tmux set-hook -gu session-created 2>/dev/null
+		tmux set-option -g "$marks_option" ""
 	fi
 }
 
+# The session that starts the server is created before the hook can be installed.
+# Restores the sessions that are as new as that. Every other one gets a state that says
+# that nothing is pending. A session created after the list was made has its own hook.
 restore_existing_sessions_once() {
-	if [ "$(get_tmux_option "$auto_restore_option" "$default_auto_restore")" = "on" ]; then
-		# The session that starts the server is created before this plugin (loaded
-		# via an async run-shell) can install the session-created hook, so it never
-		# gets auto-restored. Restore already-existing sessions once per server
-		# start. A marker option prevents re-running on every config reload, which
-		# would clobber live sessions.
-		if [ "$(get_tmux_option "$initialized_option" "")" != "1" ]; then
-			tmux set-option -g "$initialized_option" 1
-			tmux list-sessions -F "#{session_id}" 2>/dev/null |
-				while IFS= read -r session_id; do
-					"$CURRENT_DIR/scripts/restore.sh" "_session_id=$session_id" quiet
-				done
+	[ "$LOOK_AT_EXISTING" = "true" ] || return
+	local sessions now id created state
+	SERVER_PID="$(tmux display-message -p "#{pid}" 2>/dev/null)"   # see state_helpers.sh
+	sessions="$(tmux list-sessions -F "#{session_id} #{session_created}" 2>/dev/null)"
+	now="$(date +%s)"
+	while read -r id created; do
+		[ -n "$id" ] && [ $((now - created)) -lt 60 ] || continue
+		if ! state="$(session_state "$id:")"; then
+			# Only the session is gone, or the server.
+			[ "$(tmux display-message -p "#{pid}" 2>/dev/null)" = "$SERVER_PID" ] || return
+			continue
 		fi
-	fi
+		[ -n "$state" ] ||
+			"$CURRENT_DIR/scripts/restore.sh" "_server_pid=$SERVER_PID" "_session_id=$id" quiet < /dev/null
+	done <<< "$sessions"
+	while read -r id created; do
+		[ -z "$id" ] || session_state_set "$id:" "" "done"
+	done <<< "$sessions"
+	on_server set-option -g "$marks_option" 1
 }
 
 # If the user still has any old @resurrect-* options set, they keep working
@@ -135,6 +152,7 @@ main() {
 	set_auto_restore_hook
 	migrate_legacy_snapshots
 	read_retention && prune_all_old_backups
+	restore_cutoff >/dev/null
 	restore_existing_sessions_once
 	return 0
 }

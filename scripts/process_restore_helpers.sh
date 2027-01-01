@@ -7,58 +7,156 @@ restore_pane_processes_enabled() {
 	fi
 }
 
-restore_pane_process() {
-	local pane_full_command="$1"
-	local session_name="$2"
-	local window_number="$3"
-	local pane_index="$4"
-	local dir="$5"
-	local command inline_strategy
-	if _process_should_be_restored "$pane_full_command" "$session_name" "$window_number" "$pane_index"; then
-		# Purely cosmetic (so an attached client visually follows along as
-		# processes relaunch pane by pane) - send-keys below already targets
-		# the pane directly by its full "session:window.pane" address, so
-		# the process itself restores correctly either way. Skipped with no
-		# attached client (e.g. a boot-time "restore everything" with
-		# nobody watching): switch-client fails loudly ("no current
-		# client") in that case, and the unqualified select-pane right
-		# after it - relying on switch-client having set the "current"
-		# window - would otherwise mark some pane active in whatever
-		# unrelated window tmux considers "current" server-side.
-		if tmux list-clients 2>/dev/null | \grep -q .; then
-			tmux switch-client -t "${session_name}:${window_number}"
-			tmux select-pane -t "$pane_index"
-		fi
+# Prints the id that a list ("<tab>0.1 %5<tab>...") has for a place, or fails. Also for
+# windows ("<tab>0 @5<tab>...").
+pane_at() { # window.pane list
+	local rest="${2#*$'\t'"$1 "}"
+	[ "$rest" != "$2" ] && echo "${rest%%$'\t'*}"
+}
 
-		# The pane's shell parses what is typed below, so every part that comes
-		# from the snapshot is quoted. Only inline strategies, which the user
-		# wrote, are typed as they are. A command that can't be typed safely is
-		# not restored.
-		inline_strategy="$(_get_inline_strategy "$pane_full_command")" || return # might not be defined
-		if [ -n "$inline_strategy" ]; then
-			# inline strategy exists
-			# check for additional "expansion" of inline strategy, e.g. `vim` to `vim -S`
-			if _strategy_exists "$inline_strategy"; then
-				local strategy_file="$(_get_strategy_file "$inline_strategy")"
-				inline_strategy="$("$strategy_file" "$pane_full_command" "$dir")"
-				inline_strategy="$(_quote_saved_words "$inline_strategy" "$pane_full_command")" || return
-			fi
-			command="$inline_strategy"
-		elif _strategy_exists "$pane_full_command"; then
-			local strategy_file="$(_get_strategy_file "$pane_full_command")"
-			local strategy_command="$("$strategy_file" "$pane_full_command" "$dir")"
-			command="$(_quote_saved_words "$strategy_command" "$pane_full_command")" || return
-		else
-			# just invoke the saved command
-			command="$(_quote_saved_words "$pane_full_command" "$pane_full_command")" || return
+# Types a saved command into the pane that this restore created for it, if the command is
+# on the list. Returns
+#   1  not now: the pane is in use, or its shell is not ready yet
+#   2  the command can't be typed safely
+#   3  the pane is gone
+#   4  not now: the command is too long for the shell as it is now
+restore_pane_process() { # command session window pane dir
+	local text
+	process_should_be_restored "$1" || return 0
+	text="$(command_to_type "$1" "$5")" || return 2
+	_type_command "$(pane_at "$3.$4" "$CREATED_PANES")" "$text"
+}
+
+# Prints a pane's terminal, the process that it was started with, and the default-command.
+pane_terminal() { # pane
+	tmux display-message -p -t "$1" "#{pane_tty} #{pane_pid} #{default-command}" 2>/dev/null
+}
+
+# Prints the process of the pane's shell. Some shells, such as tcsh, don't replace
+# themselves by the default-command that tmux lets them run, but wait for it.
+_pane_shell() { # pid default-command
+	local args child=""
+	if [ -n "$2" ]; then
+		args="$(ps -ww -o args= -p "$1" 2>/dev/null)"
+		[[ "$args" != *" -c $2" ]] || child="$(pgrep -P "$1")"
+	fi
+	[[ "$child" =~ ^[0-9]+$ ]] && echo "$child" || echo "$1"
+}
+
+# 0: nothing but the pane's own shell runs on its terminal, 1: something does,
+# 2: that can't be checked.
+runs_nothing_else() { # terminal pid default-command
+	local pids pid shell
+	[ -n "$1" ] && [ -n "$2" ] && pids="$(ps -o pid= -t "${1#/dev/}" 2>/dev/null)" || return 2
+	pids=" $(echo $pids) "
+	[[ "$pids" == *" $2 "* ]] || return 2
+	[ "$pids" != " $2 " ] || return 0
+	shell="$(_pane_shell "$2" "$3")"
+	for pid in $pids; do
+		[ "$pid" = "$2" ] || [ "$pid" = "$shell" ] || return 1
+	done
+}
+
+is_shell() { # name default-shell
+	case "$1" in
+		sh|bash|zsh|fish|dash|ksh|tcsh|csh) ;;
+		*) [ -n "$1" ] && [ "$1" = "${2##*/}" ] ;;
+	esac
+}
+
+# True if the command is on the list of programs to restore.
+process_should_be_restored() { # command
+	_restore_all_processes || _process_on_the_restore_list "$1"
+}
+
+# The pane's shell parses what is typed, so every part that comes from the snapshot is
+# quoted. Only inline strategies, which the user wrote, are typed as they are. Fails if the
+# command can't be typed safely.
+command_to_type() { # command dir
+	local pane_full_command="$1" dir="$2" inline_strategy strategy_file strategy_command
+	inline_strategy="$(_get_inline_strategy "$pane_full_command")" || return # might not be defined
+	if [ -n "$inline_strategy" ]; then
+		# check for additional "expansion" of inline strategy, e.g. `vim` to `vim -S`
+		if _strategy_exists "$inline_strategy"; then
+			strategy_file="$(_get_strategy_file "$inline_strategy")"
+			inline_strategy="$("$strategy_file" "$pane_full_command" "$dir")"
+			inline_strategy="$(_quote_saved_words "$inline_strategy" "$pane_full_command")" || return
 		fi
-		# "-l" and "--": the text is never read as a key name or an option
-		tmux send-keys -t "${session_name}:${window_number}.${pane_index}" -l -- "$command"
-		tmux send-keys -t "${session_name}:${window_number}.${pane_index}" "C-m"
+		printf '%s\n' "$inline_strategy"
+	elif _strategy_exists "$pane_full_command"; then
+		strategy_file="$(_get_strategy_file "$pane_full_command")"
+		strategy_command="$("$strategy_file" "$pane_full_command" "$dir")"
+		_quote_saved_words "$strategy_command" "$pane_full_command"
+	else
+		# just invoke the saved command
+		_quote_saved_words "$pane_full_command" "$pane_full_command"
 	fi
 }
 
 # private functions below
+
+# True if the pane shows its shell, ready for a command. A program that the shell runs in
+# the background does not matter, because some prompts keep one.
+# Sets PANE_SHELL to what runs, and PANE_TERMINAL. Returns 3 if the pane is gone.
+PANE_SHELL=""
+PANE_TERMINAL=""
+_shell_is_ready() { # pane
+	local id pid mode default_shell default_command foreground
+	{
+		read -r id PANE_TERMINAL pid mode
+		IFS= read -r PANE_SHELL
+		IFS= read -r default_shell
+		IFS= read -r default_command
+	} <<< "$(on_server display-message -p -t "$1" "#{pane_id} #{pane_tty} #{pane_pid} #{pane_in_mode}
+#{pane_current_command}
+#{default-shell}
+#{default-command}" 2>/dev/null)"
+	[ "$id" = "$1" ] || return 3
+	[ "$mode" = 0 ] || return 1
+	# The default-command can name a shell that is not on the list.
+	is_shell "$PANE_SHELL" "$default_shell" ||
+		{ [ -n "$PANE_SHELL" ] && [[ " ${TMUX_DEFAULT_COMMAND//\// } " == *" $PANE_SHELL "* ]]; } || return 1
+	runs_nothing_else "$PANE_TERMINAL" "$pid" "$default_command"
+	[ $? -eq 1 ] || return 0
+	foreground="$(ps -o tpgid= -p "$pid" 2>/dev/null | tr -d ' ')"
+	if [ -n "$foreground" ]; then
+		[ "$foreground" = "$(_pane_shell "$pid" "$default_command")" ]
+	else
+		# It can't be told. A new session of the hook is treated as in may_replace_old_pane.
+		[ "$RESTORE_ORIGIN" = "hook" ]
+	fi
+}
+
+# As long as no line editor runs, the terminal drops the rest of a line that is longer
+# than this. Some shells have none, and the others start it late.
+_has_long_line() { # text
+	local limit=1023
+	[ "$(uname)" != "Linux" ] || limit=4095
+	printf '%s\n' "$1" | tr '\r' '\n' | LC_ALL=C awk -v limit="$limit" 'length($0) > limit { found = 1 } END { exit !found }'
+}
+
+_has_line_editor() { # terminal
+	[[ ! "$(stty -a < "$1")" =~ (^|[[:space:]])icanon ]]
+}
+
+# Types a command into a pane that this restore created. The user can have started to use
+# the pane, so its shell is checked right before. tmux checks again what it can, in the
+# same call.
+# The text goes through a buffer, because send-keys types into every pane of a window with
+# synchronize-panes. It is there only during that one call, so it never stays behind.
+# Returns 1, 3 and 4 like restore_pane_process.
+_type_command() { # pane text
+	local unused long="" raw="" buffer="persist-$$"
+	# Newer versions change control characters without "-S".
+	[[ "$(tmux list-commands paste-buffer 2>/dev/null)" != *"S]"* ]] || raw="-S"
+	! _has_long_line "$2" || long="true"
+	_shell_is_ready "$1" || return
+	[ -z "$long" ] || _has_line_editor "$PANE_TERMINAL" || return 4
+	unused="#{&&:#{==:#{pane_id} #{pane_in_mode} #{?pane_dead,1,0},$1 0 0},#{==:#{pane_current_command},$PANE_SHELL}}"
+	call_printed typed "$(printf '%s\r' "$2" | on_server load-buffer -b "$buffer" - "$THEN" if-shell -F -t "$1" "$unused" \
+		"$(tmux_command paste-buffer -d -r $raw -b "$buffer" -t "$1" "$THEN" display-message -p "persist-typed-$$")" \
+		"$(tmux_command delete-buffer -b "$buffer")" 2>/dev/null)"
+}
 
 # Prints $1, text taken from the saved command $2, so that any shell (bash, zsh,
 # fish, dash, tcsh) reads each word literally. Words made only of safe characters
@@ -132,27 +230,6 @@ _quote_saved_words() {
 		}
 		END { if (failed) exit 1; print line }
 	'
-}
-
-_process_should_be_restored() {
-	local pane_full_command="$1"
-	local session_name="$2"
-	local window_number="$3"
-	local pane_index="$4"
-	if is_pane_registered_as_existing "$session_name" "$window_number" "$pane_index"; then
-		# Scenario where pane existed before restoration, so we're not
-		# restoring the proces either.
-		return 1
-	elif ! pane_exists "$session_name" "$window_number" "$pane_index"; then
-		# pane number limit exceeded, pane does not exist
-		return 1
-	elif _restore_all_processes; then
-		return 0
-	elif _process_on_the_restore_list "$pane_full_command"; then
-		return 0
-	else
-		return 1
-	fi
 }
 
 _restore_all_processes() {

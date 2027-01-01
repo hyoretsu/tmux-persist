@@ -38,8 +38,7 @@
 - Security: with auto-restore on (the default), a session's name could run as a
   shell command when the session was created or restored. Names are now only ever
   treated as data, and sessions named `all` or `quiet`, or with spaces in the
-  name, are auto-restored correctly. Sessions whose name starts with `$` are no
-  longer auto-restored. Reload your tmux config or restart tmux after updating: a
+  name, are auto-restored correctly. Reload your tmux config or restart tmux after updating: a
   running server keeps the old hook until then.
 - Snapshots are now readable only by you, whatever your umask is. Snapshots
   written by older versions become private on the next save or plugin load. The
@@ -57,6 +56,20 @@
   snapshot appears under its final name only when it is complete.
 - Restores that overlap no longer take each other's pane contents or windows. Each
   restore now works in its own hidden folder instead of `restore/` in the persist dir.
+- A restore no longer closes a pane that is in use. Only the single pane of a new session
+  is replaced, and only if nothing but a shell runs in it. See
+  [what a restore replaces](docs/auto_save_and_restore.md#what-a-restore-replaces).
+- Each session is restored once, also with auto-restore on or when two restores start
+  together. Before, programs could be started twice or not at all.
+- Restored panes show their saved text also if the shell starts slowly.
+- Windows that were there before a restore keep their name, zoom and layout, and attached
+  clients stay in their session.
+- After an interrupted restore, restoring the session again adds what is missing and names
+  the programs that may not have been started.
+- A restore reports what went wrong: a damaged snapshot, missing panes, programs that were
+  not started and sessions that were skipped. Scripts find it on stderr.
+- Turning auto-restore on in a running server no longer replaces panes of sessions that
+  are older than a minute.
 - A session whose name continues like a snapshot file of another one, such as
   `work_20260101T000000.x` next to `work`, no longer has its snapshots erased with those
   of the other. Old snapshots of sessions whose name starts with a dot are now erased
@@ -113,8 +126,11 @@
   missing, because the old server was still shutting down, is retried; sessions
   that still don't match their snapshot are reported. See
   [restoring everything at once](docs/restoring_previously_saved_environment.md).
-- `restore.sh all` also restores which session, window and pane had focus. Without
-  an attached client that happens once, as soon as one attaches.
+- `restore.sh all` also restores which window and pane of each session were active.
+- `restore.sh all` skips sessions that were last saved more than
+  `@persist-delete-backup-after` days before the most recently saved one, and names them.
+  Auto-restore does the same for sessions whose name is only a number.
+- Grouped sessions are restored with their original first, whatever their names.
 - [tmux-continuum](docs/continuum_compat.md) now works with no configuration: its
   periodic save saves every session, and its boot-time restore restores every
   saved session. For this the plugin sets `@resurrect-save-script-path` and

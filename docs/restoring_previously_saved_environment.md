@@ -32,17 +32,14 @@ and want every saved session back, not just one, run the restore script with
 
 This recreates every session that has a saved snapshot - sessions, windows,
 panes, working directories, layout and foreground processes - in one pass.
+Sessions that were last saved more than `@persist-delete-backup-after` days before the
+most recently saved one are skipped and named in a message. Restore those by name.
 It's the bulk counterpart to `scripts/save.sh all`, which
 `@persist-save-on-exit`'s hooks already use for the same reason (no single
 "current session" to target).
 
-Which pane/window/session had focus is restored too. That needs a real
-attached client (`switch-client`), which usually doesn't exist yet at the
-point you'd run this - right after starting a fresh, otherwise-empty tmux
-server. If no client is attached yet, focus restoration is deferred until
-one actually attaches; everything else (sessions, windows, panes, working
-directories, layout, foreground processes) comes back immediately either
-way.
+Which window and pane were active in each session is restored too. Attached clients
+stay in the session that they show.
 
 There's no key binding for this (same as `save.sh all`, which is also
 script/hook-only) - run it directly, or wire it into your own tmux startup

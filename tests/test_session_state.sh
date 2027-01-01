@@ -21,6 +21,11 @@ alpha="$(session_id alpha):"
 tmuxp new-session -d -s closed 'exec cat'
 closed="$(session_id closed):"
 assert_eq "$(state_call session_state "$closed")" "|0" "no state: empty"
+tmuxp set -g @persist-session "done"
+assert_eq "$(state_call session_state "$closed")" "|0" "no state, but a global value: empty"
+set_state closed unfinished
+assert_eq "$(state_call session_state "$closed")" "unfinished|0" "a state and a global value: the state"
+tmuxp set -gu @persist-session
 tmuxp kill-session -t closed
 set_state alpha unfinished
 assert_eq "$(state_call session_state "$alpha")" "unfinished|0" "state by id"
@@ -40,6 +45,33 @@ assert_set done third 0 third "set: as expected"
 assert_set done fourth 1 third "set: something else than expected"
 assert_eq "$(state_call session_state_set "$closed" "" x)" "|1" "set: closed session"
 assert_eq "$(state_of beta)" "untouched" "set: another session keeps its state"
+# A restore of another server, whose session has the same id.
+of_server() { state_call eval "SERVER_PID=$1; $2 #" "$alpha"; } # pid command, with the session as "$3"
+server="$(tmuxp display-message -p '#{pid}')"
+assert_eq "$(of_server "$server" 'session_state "$3"')" "third|0" "state, the caller's server"
+assert_eq "$(of_server 1 'session_state "$3"')" "|1" "state, another server: the session counts as gone"
+assert_eq "$(of_server 1 'session_state_set "$3" third other'); $(state_of alpha)" "|1; third" "set, another server: nothing changes"
+assert_eq "$(of_server "$server" 'session_state_set "$3" third fifth'); $(state_of alpha)" "|0; fifth" "set, the caller's server"
+set_state alpha ""
+before=""
+for state in "restoring-123-1700000000" unfinished "done-1700000000" "done"; do
+	assert_set "$before" "$state" 0 "$state" "set: from '$before' to '$state'"
+	before="$state"
+done
+# Someone can set a state by hand. As an expected one, its text is not a format.
+server="$(tmuxp display-message -p '#{pid}')"
+set_state alpha "$server"
+assert_set '#{pid}' new 1 "$server" "set: expected a format that gives the state"
+set_state alpha '#{pid}'
+assert_set '#{pid}' new 1 '#{pid}' "set: expected a format, and it is the state"
+command="#(touch '$WORK/command-ran')"
+set_state alpha ""
+assert_set "$command" new 1 "" "set: expected a command, but there is no state"
+set_state alpha "$command"
+assert_set "$command" new 1 "$command" "set: expected a command, and it is the state"
+# A command of a format runs in the background.
+sleep 1
+assert_eq "$(ls "$WORK/command-ran" 2>/dev/null)" "" "set: the command did not run"
 si_check "setting the state"
 
 # --- simultaneous changes ---
@@ -205,6 +237,20 @@ run A "$SAVE" quiet all
 assert_last_complete alpha "automatic save, hook restore due, first snapshot: saved, and its own file is not taken for an older one"
 si_check "automatic save, hook restore due, first snapshot"
 tmuxp set -g @persist-marks ""
+
+new_case
+tmuxp new-session -d -s due 'exec cat'
+printf '0.0\tOWN_due_0_0\t\n' > "$WORK/expected/due.panes"
+printf '0\twin0\n' > "$WORK/expected/due.windows"
+make_snapshot due 20200101T000000 old; point_last due "$made"
+si_clock epoch "$(($(tmuxp display-message -p -t due: '#{session_created}') + 10))"
+tmuxp set -g @persist-session "done"
+run A "$SAVE" quiet due
+assert_eq "$(last_of due) $(session_snapshots due | tr '\n' ' ')" "due_20200101T000000.tgz due_20200101T000000.tgz " "automatic save, hook restore due, global value: the snapshot stays, no new file"
+assert_eq "$(state_of due)" "" "automatic save, hook restore due, global value: the state stays unset"
+tmuxp set -gu @persist-session
+tmuxp kill-session -t due
+si_check "automatic save, hook restore due, global value"
 tmuxp set-hook -g session-created "run-shell true"
 
 new_case alpha
@@ -315,6 +361,30 @@ assert_eq "$(last_of alpha) $(state_of alpha)" "$saved $owned" "manual save duri
 assert_not_contains "$(run_messages B)" "saved!" "manual save during a restore, nothing changed: does not say saved"
 si_check "manual save during a restore, nothing changed"
 end_restore
+
+# --- a session that closes while an automatic save checks its age ---
+# Last, because tmux 3.2a can end its server here.
+label="a session closes during the check of its age"
+tmuxp set-hook -g session-created "run-shell 'true restore.sh'"
+tmuxp new-session -d -s aa 'exec cat'
+new_case aa alpha beta
+set_state alpha "done"
+set_state beta "done"
+printf '0.0\tOWN_aa_0_0\t\n' > "$WORK/expected/aa.panes"
+printf '0\twin0\n' > "$WORK/expected/aa.windows"
+make_snapshot aa 20200101T000000 old; point_last aa "$made"
+server="$(tmuxp display-message -p '#{pid}')"
+printf '"$SI_REAL_tmux" kill-session -t aa: && : > %q\n' "$WORK/closed" > "$WORK/close"
+si_act A before 'tmux *@persist-marks*' "$WORK/close" 1
+new_word new
+say alpha:0.0 "$word"
+run A "$SAVE" quiet all
+assert_eq "$(ls "$WORK/closed" 2>/dev/null)" "$WORK/closed" "$label: it was closed right before the check"
+assert_eq "$(tmuxp display-message -p '#{pid}' 2>&1)" "$server" "$label: the server goes on"
+assert_eq "$(tmuxp list-sessions -F '#{session_name}' 2>/dev/null | tr '\n' ' ')" "alpha beta " "$label: the other sessions are still there"
+assert_contains "$(last_text alpha)" "$word" "$label: another session is saved"
+assert_eq "$(last_of aa) $(session_snapshots aa)" "aa_20200101T000000.tgz aa_20200101T000000.tgz" "$label: its snapshot stays"
+si_check "$label"
 
 detach_all_control_clients
 fixture_teardown

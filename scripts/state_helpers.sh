@@ -11,23 +11,34 @@
 
 # Prints the state, or nothing if it is unset. Fails if the session is gone.
 session_state() { # target
-	local answer
-	# "display-message" alone succeeds without the session.
-	answer="$(tmux has-session -t "$1" \; display-message -p -t "$1" "#{pid} #{@persist-session}" 2>/dev/null)" || return 1
-	[ "${answer%% *}" = "${SERVER_PID-${answer%% *}}" ] || return 1
-	printf '%s\n' "${answer#* }"
+	local answer pid
+	# "display-message" alone succeeds without the session, and a format would also give a
+	# global value.
+	answer="$(tmux has-session -t "$1" \; display-message -p "#{pid}" \; show-options -qv -t "$1" @persist-session 2>/dev/null)" || return 1
+	pid="${answer%%$'\n'*}"
+	[ "$pid" = "${SERVER_PID-$pid}" ] || return 1
+	answer="${answer#"$pid"}"
+	printf '%s\n' "${answer#$'\n'}"
+}
+
+# True if a call printed the line "persist-<word>-<own pid>". A hook of the user can print
+# other lines in the same call.
+call_printed() { # word output
+	[[ $'\n'"$2"$'\n' == *$'\n'"persist-$1-$$"$'\n'* ]]
 }
 
 # Changes the state only if it is the expected one (empty: unset). tmux runs the
 # comparison and the change as one step.
 session_state_set() { # target expected new
+	# Someone can set a state by hand, and tmux would expand a format in it.
+	[[ "$2" != *[!A-Za-z0-9-]* ]] || return 1
 	# By id, because tmux parses the command and a name can have quotes.
 	local id="$(tmux display-message -p -t "$1" "#{session_id}" 2>/dev/null)"
 	[ -n "$id" ] || return
 	local pid="#{pid}"
 	local condition="#{&&:#{==:#{pid},${SERVER_PID-$pid}},#{==:#{@persist-session},$2}}"
-	local change="set-option -t '$id:' @persist-session '$3' ; display-message -p changed"
-	[ "$(tmux if-shell -F -t "$id:" "$condition" "$change" 2>/dev/null)" = "changed" ]
+	local change="set-option -t '$id:' @persist-session '$3' ; display-message -p persist-changed-$$"
+	call_printed changed "$(tmux if-shell -F -t "$id:" "$condition" "$change" 2>/dev/null)"
 }
 
 # True if the process in a "restoring-" state is a running restore.sh, or if that
@@ -57,7 +68,8 @@ autosave_allowed() { # target name
 		"")
 			[ -e "$(last_session_file "$2")" ] || return 0
 			tmux show-hooks -g session-created 2>/dev/null | \grep -qF "restore.sh" || return 0
-			read -r created marks <<< "$(tmux display-message -p -t "$1" "#{session_created} #{@persist-marks}" 2>/dev/null)"
+			# Not with display-message: without the session, that ends the server of tmux 3.2a.
+			read -r created marks <<< "$(tmux list-windows -t "$1" -F "#{session_created} #{@persist-marks}" 2>/dev/null)"
 			# Without the marks nothing tells whether the hook has run already.
 			[ -n "$created" ] && [ "$marks" != "1" ] && [ $(( $(date +%s) - created )) -ge 60 ] ;;
 	esac

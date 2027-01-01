@@ -404,6 +404,23 @@ set_text() { # text target format command...
 		"$@" "$(escape_argument "$(printf '%s\n' "$text" | LC_ALL=C sed 's/\\\(.\)/\1/g')")"
 }
 
+# Sets MARK to the commands that mark a pane, for the call that creates it. They print which
+# pane gets the mark, and what it had: a hook of the user can run before them and move panes.
+MARK=()
+mark_commands() { # target
+	MARK=("$THEN" display-message -p -t "$1" "#{pane_id} #{@persist-pane}"
+		"$THEN" set-option -p -t "$1" @persist-pane restored)
+}
+
+# Moves the mark to $NEW_PANE if another pane got it.
+correct_mark() { # what the call printed
+	local marked before
+	{ read -r _; read -r marked before; } <<< "$1"
+	[ "$marked" != "$NEW_PANE" ] || return
+	on_server set-option -p -t "$NEW_PANE" @persist-pane restored
+	[ -z "$marked" ] || [ -n "$before" ] || on_server set-option -p -u -t "$marked" @persist-pane
+}
+
 # Creates a session with its state and exactly the name $RESTORE_SESSION, and marks its pane.
 # That is one call, so the session's hook finds the state. tmux expands a new name as a
 # format, so the name is read from an option. Sets TARGET, and NEW_WINDOW (its number and id) and NEW_PANE to
@@ -416,15 +433,16 @@ NEW_PANE=""
 NEW_WINDOW=""
 create_session() { # new-session argument...
 	local name="$RESTORE_SESSION" temporary="persist-restore-$$" option="@persist-name-$$" made id now
-	local -a mark=("$THEN" set-option -p -t "$temporary:" @persist-pane restored)
-	[ "$1" != -t ] || mark=()   # the pane is one of the original
+	mark_commands "$temporary:"
+	[ "$1" != -t ] || MARK=()   # the pane is one of the original
 	new_own_state
-	made="$(on_server new-session -d -P -F "#{session_id} #{pane_id} #{window_index} #{window_id}" -s "$temporary" "$@" "${mark[@]}" \
+	made="$(on_server new-session -d -P -F "#{session_id} #{pane_id} #{window_index} #{window_id}" -s "$temporary" "$@" "${MARK[@]}" \
 		"$THEN" set-option -t "$temporary:" @persist-session "$OWN_STATE" \
 		"$THEN" set-option -t "$temporary:" -- "$option" "$name" \
 		"$THEN" rename-session -t "$temporary:" "#{$option}" 2>/dev/null)"
 	[ -n "$made" ] || return 1
 	read -r id NEW_PANE NEW_WINDOW <<< "$made"
+	[ "${#MARK[@]}" -eq 0 ] || correct_mark "$made" 2>/dev/null
 	now="$(created_session_name "$id")"
 	if [ "$now" != "$name" ] && [[ "$name" == *\\* ]]; then
 		# Some versions put a backslash before some characters. The saved name already has
@@ -453,7 +471,7 @@ created_session_name() { # id
 # Creates one saved pane, in the session if it is live, or else with it. The same call marks
 # it, so that no later restore replaces it.
 create_pane() { # window pane title dir
-	local window="$1" place="$1.$2" title="$3" dir="$4" shown="" text_lost="" own found status
+	local window="$1" place="$1.$2" title="$3" dir="$4" shown="" text_lost="" own found made status
 	local -a arguments
 	# Old versions saved a space as "\ ".
 	[ -d "$dir" ] || dir="${dir//\\ / }"
@@ -494,14 +512,14 @@ create_pane() { # window pane title dir
 					split_pane $found "${arguments[@]}"
 			}
 		else
-			read -r NEW_PANE own <<< "$(on_server new-window -d -P -F "#{pane_id} #{window_id}" -t "$TARGET$window" "${arguments[@]}" \
-				"$THEN" set-option -p -t "$TARGET$window" @persist-pane restored 2>/dev/null)"
+			mark_commands "$TARGET$window"
+			made="$(on_server new-window -d -P -F "#{pane_id} #{window_id}" -t "$TARGET$window" "${arguments[@]}" "${MARK[@]}" 2>/dev/null)"
+			read -r NEW_PANE own <<< "$made"
 			[ -z "$NEW_PANE" ] || OWN_WINDOWS="$d$window $own$OWN_WINDOWS"
 		fi
 		[ -n "$NEW_PANE" ]
 		status=$?
-		# A hook of the user can have moved the window before the mark.
-		[ "$status" -ne 0 ] || on_server set-option -p -t "$NEW_PANE" @persist-pane restored 2>/dev/null
+		[ "$status" -ne 0 ] || correct_mark "$made" 2>/dev/null
 	fi
 	if [ "$status" -eq 0 ]; then
 		CREATED_PANES="$d$place $NEW_PANE$CREATED_PANES"
@@ -515,15 +533,16 @@ create_pane() { # window pane title dir
 
 # Splits the last pane of a window. The new one comes right after it, which gives its number
 # for the mark. A zoomed window stays zoomed. tmux checks both itself, as the user can change
-# them.
+# them. Sets "made" of the caller to what the call printed.
 split_pane() { # window-id pane-number pane-id split-window-argument...
 	local window="$TARGET$1" number="$2" pane="$3"; shift 3
 	local -a split=(split-window -d -P -F "#{pane_id}" -t "$pane")
-	local -a mark=("$THEN" set-option -p -t "$window.$((number + 1))" @persist-pane restored)
-	NEW_PANE="$(on_server if-shell -F -t "$window.$number" "#{==:#{pane_id},$pane}" \
+	mark_commands "$window.$((number + 1))"
+	made="$(on_server if-shell -F -t "$window.$number" "#{==:#{pane_id},$pane}" \
 		"$(tmux_command if-shell -F -t "$pane" "#{window_zoomed_flag}" \
-			"$(tmux_command "${split[@]}" -Z "$@" "${mark[@]}")" \
-			"$(tmux_command "${split[@]}" "$@" "${mark[@]}")")" 2>/dev/null)"
+			"$(tmux_command "${split[@]}" -Z "$@" "${MARK[@]}")" \
+			"$(tmux_command "${split[@]}" "$@" "${MARK[@]}")")" 2>/dev/null)"
+	NEW_PANE="${made%%$'\n'*}"
 	[ -n "$NEW_PANE" ]
 }
 

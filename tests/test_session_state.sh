@@ -21,6 +21,11 @@ alpha="$(session_id alpha):"
 tmuxp new-session -d -s closed 'exec cat'
 closed="$(session_id closed):"
 assert_eq "$(state_call session_state "$closed")" "|0" "no state: empty"
+tmuxp set -g @persist-session "done"
+assert_eq "$(state_call session_state "$closed")" "|0" "no state, but a global value: empty"
+set_state closed unfinished
+assert_eq "$(state_call session_state "$closed")" "unfinished|0" "a state and a global value: the state"
+tmuxp set -gu @persist-session
 tmuxp kill-session -t closed
 set_state alpha unfinished
 assert_eq "$(state_call session_state "$alpha")" "unfinished|0" "state by id"
@@ -40,6 +45,26 @@ assert_set done third 0 third "set: as expected"
 assert_set done fourth 1 third "set: something else than expected"
 assert_eq "$(state_call session_state_set "$closed" "" x)" "|1" "set: closed session"
 assert_eq "$(state_of beta)" "untouched" "set: another session keeps its state"
+set_state alpha ""
+before=""
+for state in "restoring-123-1700000000" unfinished "done-1700000000" "done"; do
+	assert_set "$before" "$state" 0 "$state" "set: from '$before' to '$state'"
+	before="$state"
+done
+# Someone can set a state by hand. As an expected one, its text is not a format.
+server="$(tmuxp display-message -p '#{pid}')"
+set_state alpha "$server"
+assert_set '#{pid}' new 1 "$server" "set: expected a format that gives the state"
+set_state alpha '#{pid}'
+assert_set '#{pid}' new 1 '#{pid}' "set: expected a format, and it is the state"
+command="#(touch '$WORK/command-ran')"
+set_state alpha ""
+assert_set "$command" new 1 "" "set: expected a command, but there is no state"
+set_state alpha "$command"
+assert_set "$command" new 1 "$command" "set: expected a command, and it is the state"
+# A command of a format runs in the background.
+sleep 1
+assert_eq "$(ls "$WORK/command-ran" 2>/dev/null)" "" "set: the command did not run"
 si_check "setting the state"
 
 # --- simultaneous changes ---
@@ -205,6 +230,20 @@ run A "$SAVE" quiet all
 assert_last_complete alpha "automatic save, hook restore due, first snapshot: saved, and its own file is not taken for an older one"
 si_check "automatic save, hook restore due, first snapshot"
 tmuxp set -g @persist-marks ""
+
+new_case
+tmuxp new-session -d -s due 'exec cat'
+printf '0.0\tOWN_due_0_0\t\n' > "$WORK/expected/due.panes"
+printf '0\twin0\n' > "$WORK/expected/due.windows"
+make_snapshot due 20200101T000000 old; point_last due "$made"
+si_clock epoch "$(($(tmuxp display-message -p -t due: '#{session_created}') + 10))"
+tmuxp set -g @persist-session "done"
+run A "$SAVE" quiet due
+assert_eq "$(last_of due) $(session_snapshots due | tr '\n' ' ')" "due_20200101T000000.tgz due_20200101T000000.tgz " "automatic save, hook restore due, global value: the snapshot stays, no new file"
+assert_eq "$(state_of due)" "" "automatic save, hook restore due, global value: the state stays unset"
+tmuxp set -gu @persist-session
+tmuxp kill-session -t due
+si_check "automatic save, hook restore due, global value"
 tmuxp set-hook -g session-created "run-shell true"
 
 new_case alpha

@@ -96,7 +96,7 @@ WAITED_MS=0           # see wait_to_retry
 LOST=""               # why this restore must leave the session alone from now on
 IDLE=""               # saved programs whose place has only a shell from before
 REFUSED=""            # saved programs that can't be typed safely
-NOT_TYPED=""          # saved programs whose new pane was in use
+NOT_TYPED=""          # saved programs whose new pane showed no waiting shell
 TEXT_LOST=""          # "true" if a pane was created without its saved text
 SAVED_NAME=""         # its name in the snapshot
 LAYOUT=""             # file with the prepared layout, see load_snapshot
@@ -592,10 +592,9 @@ restore_window_properties() {
 }
 
 # True if the pane shows a shell, and nothing else runs in it as far as that can be told.
-# After an interruption the shell may still be starting, so wait for it.
-shows_idle_shell() { # pane
-	local terminal pid command shell deadline="$SECONDS"
-	[ -z "$INTERRUPTED" ] || deadline=$((SECONDS + 3))
+# It may still be starting, so wait for it until then.
+shows_idle_shell() { # pane deadline
+	local terminal pid command shell deadline="$2"
 	read -r terminal pid command <<< "$(pane_terminal "$1")"
 	while :; do
 		runs_nothing_else "$terminal" "$pid" "$command"
@@ -609,7 +608,7 @@ shows_idle_shell() { # pane
 }
 
 # Types the saved programs into the panes that this restore created. Sets NOT_TYPED to
-# those whose pane is in use, REFUSED to those that can't be typed safely, and IDLE to those
+# those whose pane shows no waiting shell, REFUSED to those that can't be typed safely, and IDLE to those
 # of other panes that only show a shell.
 restore_programs() {
 	local _ window index dir command pane i deadline=$((SECONDS + 10))
@@ -637,10 +636,13 @@ restore_programs() {
 		NOT_TYPED+="${NOT_TYPED:+, }$command"
 	done
 
+	# After an interruption, a shell may still be starting. All panes share the time.
+	deadline="$SECONDS"
+	[ -z "$INTERRUPTED" ] || deadline=$((SECONDS + 3))
 	while IFS="$f" read -r _ window index _ _ _ dir command; do
 		[ -n "$command" ] && ! pane_at "$window.$index" "$CREATED_PANES" >/dev/null &&
 			pane="$(pane_at "$window.$index" "$EXISTING_PANES")" &&
-			process_should_be_restored "$command" && shows_idle_shell "$pane" || continue
+			process_should_be_restored "$command" && shows_idle_shell "$pane" "$deadline" || continue
 		if command_to_type "$command" "$dir" >/dev/null 2>&1; then
 			IDLE+="${IDLE:+, }$command"
 		else
@@ -869,7 +871,7 @@ finish_session() {
 		[ -z "$TEXT_LOST" ] ||
 			report "'$name' is unfinished: a saved text could not be prepared. Is the disk full?"
 		[ -z "$NOT_TYPED" ] ||
-			report "'$name': not started, because something else runs in the pane: $NOT_TYPED"
+			report "'$name': not started, because no waiting shell appeared in the pane: $NOT_TYPED"
 		[ -z "$REFUSED" ] || report "'$name': not started, because it can't be typed safely: $REFUSED"
 	fi
 	remove_work_folder

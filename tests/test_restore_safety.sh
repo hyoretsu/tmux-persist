@@ -229,25 +229,27 @@ swapped_by_hook() {
 
 # Such a line can look like an answer to the restore's own call.
 printed_by_hook() {
-	local label hook marked print
-	for hook in after-new-window after-split-window session-created; do
-		label="a hook that prints, $hook"
+	local label hooks hook marked print
+	# The last ones run in the calls that set the state, type a command and remove the old pane.
+	for hooks in after-new-window after-split-window session-created \
+		"after-set-option after-load-buffer after-paste-buffer after-kill-pane"; do
+		label="a hook that prints, $hooks"
 		lone_snapshot marked
 		restore_run marked quiet marked
 		wait_started saved_marked
 		marked="$(live_panes marked)"
 		assert_eq "$(mark_of "$marked")" restored "setup: a pane that a restore marked"
 		two_window_snapshot printed
-		if [ "$hook" != session-created ]; then
+		if [ "$hooks" != session-created ]; then
 			new_idle printed
 			note_pane old "$pane"
 		fi
 		print="display-message -p -t $marked '#{pane_id}'"
-		tmuxp set-hook -g "$hook" "$print ; display-message -p 'a line' ; $print"
+		for hook in $hooks; do tmuxp set-hook -g "$hook" "$print ; display-message -p 'a line' ; $print"; done
 		restore_run printed quiet printed
-		tmuxp set-hook -gu "$hook"
+		for hook in $hooks; do tmuxp set-hook -gu "$hook"; done
 		assert_eq "$(mark_of "$marked")" restored "$label: the earlier mark stays"
-		[ "$hook" = session-created ] || assert_removed old "$label: the old pane is replaced"
+		[ "$hooks" = session-created ] || assert_removed old "$label: the old pane is replaced"
 		assert_eq "$(listing printed)" "0.0 first 11|1.0 second 01|" "$label: windows and panes as saved"
 		assert_eq "$(for pane in $(live_panes printed); do mark_of "$pane"; done | tr '\n' ' ')" "restored restored " "$label: the new panes are marked"
 		assert_started_once "$label" printed_0 printed_1

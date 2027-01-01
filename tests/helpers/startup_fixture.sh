@@ -167,7 +167,7 @@ late_messages() { run_messages "$1" | grep -c "$LATE_TEXT"; } # run
 
 # Runs the load in a process group of its own, so that it can be killed as a whole.
 start_group() { set -m; start_run "$@"; set +m; } # run command...
-kill_group() { # pid of a job of this shell
+kill_group() { # pid of a job of this shell [signal]
 	jobs -rp | grep -qx "$1" || { _ko "setup: $1 is not a running job"; return; }
-	kill -KILL -- "-$1"
+	kill "-${2:-KILL}" -- "-$1"
 }

@@ -147,7 +147,8 @@ live_sessions() {
 	end_startup_case "$label"
 }
 
-# The load and its restore are killed in the second session, which has one pane by then.
+# The load and its restore end by TERM in the second session, which has one pane by then.
+# KILL is in killed_and_saved.
 killed() {
 	local label="the restore is killed" first before
 	new_server
@@ -157,10 +158,11 @@ killed() {
 	si_hold point load before 'tmux *split-window*'
 	start_group load "$PLUGIN_DIR/persist.tmux"
 	if held_at point; then
-		kill_group "$started"
+		kill_group "$started" TERM
 		finish_children load
 	fi
 	finish_run load
+	assert_eq "$(marker)" "done" "$label: the marker says that it is done"
 	assert_only_sessions "$label" a_first b_second
 	assert_started_once "$label" saved_a_first
 	first="$(live_panes b_second)"
@@ -184,7 +186,7 @@ killed() {
 # Auto-restore is off. While the first session is restored, a client opens a later one, and
 # automatic saves run: by command, when a client detaches, and when a session closes.
 saved_meanwhile() {
-	local label="during the restore" by last number=0
+	local label="during the restore" by signal last number=0
 	new_server
 	tmuxp set -g @persist-save-on-exit on
 	lone_snapshot a_first
@@ -195,6 +197,15 @@ saved_meanwhile() {
 	if held_at first; then
 		assert_eq "$(marker)" 1 "$label: the marker says that the restore runs"
 		tmuxp new-session -d -s m_later -x 80 -y 24
+		# As with Ctrl-C. Then the startup restore still has its work to do.
+		for signal in INT TERM; do
+			si_hold "$signal" "by_hand_$signal" before 'tmux *new-session*'
+			start_group "by_hand_$signal" "$RESTORE" all
+			if held_at "$signal"; then kill_group "$started" "$signal"; fi
+			finish_run "by_hand_$signal"
+			finish_children "by_hand_$signal"
+			assert_eq "$(marker)" 1 "$label, restore.sh all ended by $signal: the marker stays"
+		done
 		for by in "save.sh quiet all" client-detached session-closed; do
 			number=$((number + 1))
 			save_by "$by" "unsaved_$number"
@@ -254,7 +265,9 @@ killed_and_saved() {
 		finish_children load
 	fi
 	finish_run load
-	assert_eq "$(marker)" 1 "$label: the marker stays as it was"
+	load again
+	assert_eq "$(marker)" 1 "$label, loaded again: the marker stays as it was"
+	assert_only_sessions "$label, loaded again"
 	tmuxp new-session -d -s by_key -x 80 -y 24
 	assert_skips "$label" by_key
 	next_second

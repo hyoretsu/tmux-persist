@@ -13,7 +13,7 @@ done
 # Every payload calls "pwned <id>", found through $PATH and logging its argument.
 # tmux rewrites or rejects ".", ":" or "$x" in session names, so a
 # payload holding a marker path could fail to run for unrelated reasons.
-BIN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/persist-test-bin.XXXXXX")"
+new_test_folder BIN_DIR
 PWNED_LOG="$BIN_DIR/log"
 printf '#!/bin/sh\necho "$1" >> "%s"\n' "$PWNED_LOG" > "$BIN_DIR/pwned"
 chmod +x "$BIN_DIR/pwned"
@@ -107,7 +107,10 @@ assert_eq "$(id_of plain)" "" "a session named 'all' does not restore every sess
 # --- the restore of sessions that already exist when the plugin loads ---
 all_id="$(new_named all)"
 poll_until 10 has_text "$all_id:" MARK_all
+# As if the plugin had never been loaded, or this load would restore nothing anyway.
 tmuxp set -gu @persist-initialized
+tmuxp set -g @persist-marks ""
+tmuxp set -t "$all_id:" @persist-session ""
 load_plugin
 assert_eq "$(id_of plain)" "" "loading with a session named 'all' does not restore every session"
 tmuxp kill-session -t "$all_id"
@@ -133,11 +136,12 @@ tmuxp kill-session -t "$plain_id"
 victim="$(new_named victim)"
 panes="$(tmuxp list-panes -t "$victim:" -F '#{pane_id}')"
 id="$(new_named "$victim")"
+tmuxp rename-window -t "$id:" own-window
 save all
-# save.sh skips such a name, because tmux would list the other session for it. An
-# older version saved that session under it, which this link imitates.
-assert_no_file "$TEST_PERSIST_DIR/${victim}_last" "id-like name: the other session is not saved under it"
-ln -s "$(readlink "$TEST_PERSIST_DIR/victim_last")" "$TEST_PERSIST_DIR/${victim}_last"
+assert_eq "$(tar xzOf "$TEST_PERSIST_DIR/$(name_of "$id")_last" ./layout 2>/dev/null | cut -f 1,4 | \grep '^window')" $'window\t:own-window' \
+	"id-like name: saved with its own window, not the other session's"
+# An older version saved the other session under it, which this link imitates.
+ln -sf "$(readlink "$TEST_PERSIST_DIR/victim_last")" "$TEST_PERSIST_DIR/${victim}_last"
 tmuxp kill-session -t "$(id_of "$victim")"
 new_named "$victim" >/dev/null
 wait_for_hooks
@@ -152,7 +156,7 @@ tmuxp set -g @persist-auto-restore off
 load_plugin
 check_recreate() { # id name
 	local id name
-	rm -f "$TEST_PERSIST_DIR"/*
+	rm -f "${TEST_PERSIST_DIR:?}"/*
 	id="$(new_named "$2")"; name="$(name_of "$id")"; tmuxp kill-session -t "$id"
 	save_and_kill "$2" "MARK_$1"
 	restore all
@@ -173,7 +177,7 @@ check_recreate format-job    "a#(pwned format-job)$PADDING"
 
 # without saved pane contents the session is created by a different command
 tmuxp set -g @persist-capture-pane-contents off
-rm -f "$TEST_PERSIST_DIR"/*
+rm -f "${TEST_PERSIST_DIR:?}"/*
 id="$(new_named "a#(pwned no-contents)$PADDING")"
 name="$(name_of "$id")"
 save all
@@ -187,7 +191,7 @@ assert_ne "$(id_of "$name")" "" "recreate, no-contents: session has its exact na
 new_named original >/dev/null
 check_grouped() { # id name
 	local id name
-	rm -f "$TEST_PERSIST_DIR"/*
+	rm -f "${TEST_PERSIST_DIR:?}"/*
 	id="$(tmuxp new-session -d -P -F '#{session_id}' -s "${2//\#/##}" -t original)"
 	name="$(name_of "$id")"
 	save all
@@ -202,6 +206,5 @@ check_grouped grouped-job   "b#(pwned grouped-job)$PADDING"
 check_grouped grouped-value 'c#{session_id}'
 
 teardown
-rm -f "$BIN_DIR"/*
-rmdir "$BIN_DIR"
+remove_test_folder "$BIN_DIR"
 finish

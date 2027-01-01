@@ -11,7 +11,9 @@ Currently the following hooks are supported:
   Called after all sessions, panes and windows have been saved.
 
   Passed single argument of the state file. If the hook calls `exit`, the session
-  is not saved and its previous snapshot stays.
+  is not saved and its previous snapshot stays. Can run up to three times for one save
+  of a session, each time with a new file: if the session or its latest snapshot changes
+  during the save, the save starts over.
 
 - `@persist-hook-post-save-all`
 
@@ -19,7 +21,10 @@ Currently the following hooks are supported:
 
 - `@persist-hook-pre-restore-all`
 
-  Called before any tmux state is altered.
+  Called at the start of the restore of a session, so once per saved session when
+  restoring `all`. It also runs if nothing is missing in the session, but not if the
+  session is skipped or its snapshot is damaged. A session that the restore creates
+  exists by then, with its first pane.
 
 - `@persist-hook-pre-restore-pane-processes`
 
@@ -28,7 +33,8 @@ Currently the following hooks are supported:
 - `@persist-hook-post-restore-all`
 
   Called at end of restore process, once per session (so once per saved
-  session when restoring `all`, not once total).
+  session when restoring `all`, not once total). It runs for the same sessions as
+  `@persist-hook-pre-restore-all`.
 
 ### Examples
 

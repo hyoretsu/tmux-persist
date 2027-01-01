@@ -29,14 +29,15 @@ last detach or manual save).
 To save *at the moment of* `Ctrl-d`, save from the shell just before it exits,
 while the pane is still alive. This only saves; it does not change what `Ctrl-d`
 does. Add the snippet for your shell to its rc file. `@persist-save-script-path`
-is set by the plugin, so you never hardcode the path.
+is set by the plugin, so you never hardcode the path. What follows `--`
+is always read as a session name, even if it is `all` or `quiet`.
 
 bash, ksh, dash, POSIX `sh` — `trap … EXIT` (`~/.bashrc`, `~/.kshrc`, `$ENV`):
 
     if [ -n "$TMUX" ]; then
       _persist_save_on_exit() {
         script="$(tmux show-option -gqv @persist-save-script-path)"
-        [ -n "$script" ] && "$script" quiet "$(tmux display-message -p '#{client_session}')" >/dev/null 2>&1
+        [ -n "$script" ] && "$script" quiet -- "$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}')" >/dev/null 2>&1
       }
       trap _persist_save_on_exit EXIT
     fi
@@ -46,7 +47,7 @@ zsh (`~/.zshrc`) — uses the `zshexit` hook:
     if [ -n "$TMUX" ]; then
       zshexit() {
         local script; script="$(tmux show-option -gqv @persist-save-script-path)"
-        [ -n "$script" ] && "$script" quiet "$(tmux display-message -p '#{client_session}')" >/dev/null 2>&1
+        [ -n "$script" ] && "$script" quiet -- "$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}')" >/dev/null 2>&1
       }
     fi
 
@@ -55,7 +56,7 @@ fish (`~/.config/fish/config.fish`) — uses the `fish_exit` event:
     if set -q TMUX
       function __persist_save_on_exit --on-event fish_exit
         set -l script (tmux show-option -gqv @persist-save-script-path)
-        test -n "$script"; and "$script" quiet (tmux display-message -p '#{client_session}') >/dev/null 2>&1
+        test -n "$script"; and "$script" quiet -- (tmux display-message -p -t "$TMUX_PANE" '#{session_name}') >/dev/null 2>&1
       end
     end
 
@@ -72,6 +73,16 @@ comes back with its windows, panes and pane contents:
 
 Sessions with no saved snapshot are left untouched and produce no message.
 
+A program you start in the first 5 seconds of such a session can be lost: the restore
+can still replace the first pane then. Turn auto-restore off if that matters to you.
+
+A session whose name is only a number is not restored automatically if its snapshot is
+older than `@persist-delete-backup-after` allows. A message says so. Press the restore
+key in the session to get it back.
+
+When the plugin is loaded, it also restores the sessions that are less than a minute
+old. Older ones are left as they are, also if you turn auto-restore on later.
+
 Disable it with:
 
     set -g @persist-auto-restore 'off'
@@ -86,3 +97,17 @@ The key bindings still work and act on the **current** session only:
 To restore a specific session by name from the shell:
 
     $ ~/path/to/tmux-persist/scripts/restore.sh <session-name>
+
+## What a restore replaces
+
+A restore adds the windows and panes that are missing. It never closes or types into a
+pane that is in use. Only the single pane of a new session is replaced, and only if it
+shows a shell with nothing running in it. The session must be less than a minute old,
+unless auto-restore does it. A pane that a restore created is never replaced.
+
+If the restore keeps a shell in the place of a saved program, a message names the
+program. To start it, run `tmux kill-session` in that session and open the session
+again. Press the restore key too if auto-restore is off.
+
+If a restore was interrupted, restore the session again: the missing panes are added. A
+program that may not have been started is named in the message, and is not started again.

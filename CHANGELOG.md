@@ -19,11 +19,26 @@
   restore matching and strategy lookup now fall back to the executable's
   basename, so `claude` (and the other agents) is relaunched and resumed
   instead of left as a bare shell. Bare launches are unaffected.
+- Security: part of a saved command could run as a shell command on restore, e.g.
+  `cmd` in `tail -f 'x;cmd'`. Every word of a saved command is now quoted, and only
+  the text you write after `->` in `@persist-processes` is typed as it is. Commands
+  that can't be typed safely, such as ones with a newline or a tab, are no longer
+  restored. See [how a saved command is typed](docs/restoring_programs.md#typed).
+- Security: `#(cmd)` in the name of a directory, window or program, or in a pane
+  title, could run on restore, and so could a tmux command in a damaged snapshot.
+- Session names, window names, pane titles and directories with a `#`, a backslash,
+  a `;` at the end or a `-` at the start are now restored exactly. Before, the name
+  changed or the pane opened in your home directory.
+- Grouped sessions are saved with the oldest one as the original, also when their
+  tmux ids have a different number of digits. Before, panes could be lost.
+- The `pgrep` save strategy saves the arguments of a command on Linux too. Before,
+  only its name was saved.
+- An inline strategy can have text after `*`, as in `"ssh->autossh * && date"`.
+  Before, the `*` was replaced by file names.
 - Security: with auto-restore on (the default), a session's name could run as a
   shell command when the session was created or restored. Names are now only ever
   treated as data, and sessions named `all` or `quiet`, or with spaces in the
-  name, are auto-restored correctly. Sessions whose name starts with `$` are no
-  longer auto-restored. Reload your tmux config or restart tmux after updating: a
+  name, are auto-restored correctly. Reload your tmux config or restart tmux after updating: a
   running server keeps the old hook until then.
 - Snapshots are now readable only by you, whatever your umask is. Snapshots
   written by older versions become private on the next save or plugin load. The
@@ -35,6 +50,49 @@
   Old snapshots are also kept if tmux can't be asked for the retention settings,
   and by a save that saved nothing. Restore skips a missing or 0-byte snapshot
   instead of failing, which could close an auto-restored session immediately.
+- Saves that overlap no longer damage each other. Before, two saves at the same time,
+  or one started right after another was killed, could store the panes of one session
+  under the name of another. Each save now works in its own hidden folder, and a
+  snapshot appears under its final name only when it is complete.
+- Restores that overlap no longer take each other's pane contents or windows. Each
+  restore now works in its own hidden folder instead of `restore/` in the persist dir.
+- A restore no longer closes a pane that is in use. Only the single pane of a new session
+  is replaced, and only if nothing but a shell runs in it. See
+  [what a restore replaces](docs/auto_save_and_restore.md#what-a-restore-replaces).
+- Each session is restored once, also with auto-restore on or when two restores start
+  together. Before, programs could be started twice or not at all.
+- Restored panes show their saved text also if the shell starts slowly.
+- Windows that were there before a restore keep their name, zoom and layout, and attached
+  clients stay in their session.
+- After an interrupted restore, restoring the session again adds what is missing and names
+  the programs that may not have been started.
+- A restore reports what went wrong: a damaged snapshot, missing panes, programs that were
+  not started and sessions that were skipped. Scripts find it on stderr.
+- Turning auto-restore on in a running server no longer replaces panes of sessions that
+  are older than a minute.
+- A session whose name continues like a snapshot file of another one, such as
+  `work_20260101T000000.x` next to `work`, no longer has its snapshots erased with those
+  of the other. Old snapshots of sessions whose name starts with a dot are now erased
+  like all others.
+- A snapshot is never overwritten. Saving a session twice within a second now makes two
+  snapshots, which can take up to a second longer.
+- The latest snapshot of a session is never erased, however old it is. Before, a
+  closed session disappeared after 8 days. Older snapshots still follow
+  `@persist-delete-backup-after`.
+- With `@persist-max-snapshots` set, snapshots less than an hour old are kept until a
+  later save, so there can be more than the limit for a while.
+- If the latest snapshot is missing or damaged, saving recovers from it. A
+  `<session>_last` link that names a missing file is pointed at the newest complete
+  snapshot, and a damaged snapshot no longer makes the next save skip the session as
+  unchanged.
+- If a restore was interrupted, automatic saves leave that session alone, so they can't
+  replace its snapshot with a half-restored one. A message says so. Saving resumes when
+  you restore the session again or save it with the save key.
+- Automatic saves skip a session while it is being restored and for a minute after that.
+  A save with the key during a restore says that the session was not saved and why.
+- Automatic saves skip a new session that has a snapshot for its first minute if
+  auto-restore is on, so that they can't save it before it is restored.
+- An automatic save that fails writes the session's name to stderr.
 - A manual save that could not save a session now names it instead of showing
   "Tmux environment saved!". That includes a snapshot that could not be written
   completely and a `post-save-layout` hook that calls `exit`.
@@ -42,13 +100,32 @@
   snapshots were written but never found again.
 - Sessions named with a number that is also a window of the current session are now
   saved with their own panes.
+- Sessions with a `:` in their name, or with a `$` or `=` at the start, can now be
+  saved. A session called `-n` is saved under its own name. Before, its files had none.
+- `save.sh <name>` only saves the session with exactly this name. Before, `save.sh fo`
+  could store the panes of `foo` under the name `fo`. If there is no such session,
+  nothing is saved, and a manual save shows `no session named <name>`.
+- `save.sh` and `restore.sh` accept `--` before a session name. What follows is always
+  a name: `save.sh quiet -- all` saves only the session called `all`.
+- A session that is renamed while it is being saved is saved under its new name. Before,
+  it was not saved at that moment.
+- Saves no longer need a UTF-8 locale, e.g. when a scheduled job runs `save.sh`. Before,
+  nothing was saved without one. Commands with letters like `é` are then saved correctly
+  on macOS too, if `C.UTF-8` or `en_US.UTF-8` is installed.
+- The [snippets that save when a shell exits](docs/auto_save_and_restore.md) now save
+  the shell's own session, also when your terminal shows another one or none is
+  attached. Copy them again to get this: the old ones work as before, except in a
+  session called `--`, which they no longer save.
 - Added `scripts/restore.sh all`, which restores every saved session in one pass,
   e.g. after losing the whole tmux server. A session that comes back with panes
   missing, because the old server was still shutting down, is retried; sessions
   that still don't match their snapshot are reported. See
   [restoring everything at once](docs/restoring_previously_saved_environment.md).
-- `restore.sh all` also restores which session, window and pane had focus. Without
-  an attached client that happens once, as soon as one attaches.
+- `restore.sh all` also restores which window and pane of each session were active.
+- `restore.sh all` skips sessions that were last saved more than
+  `@persist-delete-backup-after` days before the most recently saved one, and names them.
+  Auto-restore does the same for sessions whose name is only a number.
+- Grouped sessions are restored with their original first, whatever their names.
 - [tmux-continuum](docs/continuum_compat.md) now works with no configuration: its
   periodic save saves every session, and its boot-time restore restores every
   saved session. For this the plugin sets `@resurrect-save-script-path` and

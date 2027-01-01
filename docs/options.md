@@ -54,8 +54,8 @@ See [restoring pane contents](restoring_pane_contents.md).
 
 | Option | Default | Description |
 |---|---|---|
-| `@persist-delete-backup-after` | `7` | Erase snapshots older than this many days (on save and at server start). When a session's last snapshot expires, the session is forgotten entirely. |
-| `@persist-max-snapshots` | `0` | Keep at most this many snapshots per session (newest kept). `0` = unlimited. Composes with the age window. |
+| `@persist-delete-backup-after` | `7` | Erase snapshots older than this many days (on save and at server start). The latest snapshot of each session is always kept, however old it is. |
+| `@persist-max-snapshots` | `0` | Keep at most this many snapshots per session (newest kept). `0` = unlimited. Composes with the age window. Snapshots less than an hour old are not erased yet, so there can be more for a while. |
 
 ## Automatic save / restore
 
@@ -72,7 +72,7 @@ covers saving on `Ctrl-d` via shell integration.
 
 | Option | Default | Description |
 |---|---|---|
-| `@persist-never-overwrite` | `''` | Set to any non-empty value to never overwrite a freshly created single pane during restore (disables the "restore from scratch" overwrite). |
+| `@persist-never-overwrite` | `''` | Set to any non-empty value to never replace the single pane of a new session during restore. See [what a restore replaces](auto_save_and_restore.md#what-a-restore-replaces). |
 | `@persist-hook-<name>` | — | Run a shell command at a lifecycle point. See [hooks](hooks.md). Points: `post-save-layout`, `post-save-all`, `pre-restore-all`, `pre-restore-pane-processes`, `post-restore-all`. |
 
 ## Exposed by the plugin (read-only)

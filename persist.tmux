@@ -176,7 +176,7 @@ restore_at_startup() {
 	local SERVER_PID="${TMUX%,*}"
 	SERVER_PID="${SERVER_PID##*,}"
 	start="$(tmux display-message -p "#{start_time}" 2>/dev/null)"
-	[ -n "$start" ] || return
+	[ -n "$start" ] && [ -n "$LOAD_TIME" ] || return   # the age is not known
 	if [ $((LOAD_TIME - start)) -ge 60 ]; then
 		set_marker_once "$startup_late_option" "#{$startup_option}#{$startup_late_option}" &&
 			display_message "tmux-persist: $startup_restore_option applies from the next server start."

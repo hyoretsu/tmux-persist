@@ -107,7 +107,10 @@ assert_eq "$(id_of plain)" "" "a session named 'all' does not restore every sess
 # --- the restore of sessions that already exist when the plugin loads ---
 all_id="$(new_named all)"
 poll_until 10 has_text "$all_id:" MARK_all
+# As if the plugin had never been loaded, or this load would restore nothing anyway.
 tmuxp set -gu @persist-initialized
+tmuxp set -g @persist-marks ""
+tmuxp set -t "$all_id:" @persist-session ""
 load_plugin
 assert_eq "$(id_of plain)" "" "loading with a session named 'all' does not restore every session"
 tmuxp kill-session -t "$all_id"

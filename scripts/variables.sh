@@ -107,6 +107,9 @@ default_auto_restore="on"
 save_unnamed_option="@persist-save-unnamed"
 default_save_unnamed="on"
 
-# Internal marker (set per server) so the one-time restore of sessions that
-# already exist when the plugin loads runs only once, not on every reload.
-initialized_option="@persist-initialized"
+# Internal options, set by the plugin for each server.
+# "1" once the plugin has looked at every session that existed when it was loaded. An
+# unset state of a session then means that its hook is still to come.
+marks_option="@persist-marks"
+# The age limit for "all" and for automatic restores, see restore_cutoff.
+restore_cutoff_option="@persist-restore-cutoff"

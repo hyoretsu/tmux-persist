@@ -239,6 +239,9 @@ poll_until 5 on_terminal
 found="$(call A ps -o pid= -t "${terminal#/dev/}" | tr -d ' ' | sort)"
 expected="$( { echo "$pane_pid"; pgrep -P "$pane_pid"; } | sort)"
 assert_eq "$found" "$expected" "ps terminal: the pane's process and both background jobs"
+found="$(call A ps -o pid= -t "")"
+assert_ne "$?" 0 "ps terminal: without a terminal it fails"
+assert_eq "$found" "" "ps terminal: without a terminal it prints no process"
 
 # --- the guard ---
 si_reset

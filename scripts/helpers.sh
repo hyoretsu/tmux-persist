@@ -306,9 +306,10 @@ snapshot_layout_file() {
 }
 
 # Companion pane-contents file for a separate-format snapshot, derived from the
-# primary file path: "<...>_<ts>.txt" -> "<...>_<ts>_pane_contents.tgz".
+# primary file path: "<...>_<ts>.txt" -> "<...>_<ts>_pane_contents.tgz". Prints nothing
+# for a ".tgz": a file with that name belongs to a ".txt" of the same second.
 snapshot_companion_file() {
-	echo "${1%.*}_pane_contents.tgz"
+	[[ "$1" == *.tgz ]] || echo "${1%.*}_pane_contents.tgz"
 }
 
 # Per-session sidecar storing the content hash of the latest snapshot, sibling
@@ -365,20 +366,29 @@ snapshot_unpack() { # file folder
 	esac 2>/dev/null && \grep -qE "^(pane|grouped_session)${d}" "$2/layout" 2>/dev/null || return 1
 }
 
+# True if snapshot_unpack only failed for lack of space.
+snapshot_readable() { # file
+	local companion="$(snapshot_companion_file "$1")"
+	case "$1" in
+		*.tgz) tar xzOf "$1" >/dev/null && tar xzOf "$1" ./layout ;;
+		*) { [ ! -e "$companion" ] || tar xzOf "$companion" >/dev/null; } && cat "$1" ;;
+	esac 2>/dev/null | \grep -qE "^(pane|grouped_session)${d}"
+}
+
 # Protects a snapshot from pruning for the next hour, by its time. Fails if that did
 # not work or the snapshot is gone.
 snapshot_refresh() { # file
 	local companion="$(snapshot_companion_file "$1")"
-	touch -c "$1" "$companion" 2>/dev/null && changed_within "$1" 10 &&
+	touch -c "$1" ${companion:+"$companion"} 2>/dev/null && changed_within "$1" 10 &&
 		{ [ ! -e "$companion" ] || changed_within "$companion" 10; }
 }
 
 # Prints a session's snapshot files, newest first by the time in the name. The exact
-# timestamp glob excludes the "_pane_contents.tgz" companions, and a session named "a"
-# is never confused with "a_b".
+# glob excludes the "_pane_contents.tgz" companions, and a session named "a" is never
+# confused with "a_b" or "a_20260101T000000.b".
 session_snapshots() {
 	shopt -s nullglob
-	local -a snapshots=( "$(persist_dir)/$(_sanitize_session_for_path "$1")_"????????T??????"."* )
+	local -a snapshots=( "$(persist_dir)/$(_sanitize_session_for_path "$1")_"????????T??????.{tgz,txt} )
 	[ "${#snapshots[@]}" -eq 0 ] || printf '%s\n' "${snapshots[@]}" | sort -r
 }
 
@@ -391,20 +401,25 @@ last_target() {
 
 # Prints the session's latest snapshot file, or fails if it has none. If "last" names a
 # missing file, it is first pointed at the newest complete snapshot, or removed if
-# there is none. Someone else can set it meanwhile, which then counts.
+# there is none. If that one can't be unpacked for lack of space, nothing changes.
+# Someone else can set it meanwhile, which then counts.
 snapshot_last() {
-	local session="$1" last="$(last_session_file "$1")" work chosen="" snapshot
+	local session="$1" last="$(last_session_file "$1")" work chosen="" no_space="" snapshot
 	last_target "$session" && return
 	[ -L "$last" ] || return
 	work="$(mktemp -d "$(persist_dir)/.save.XXXXXX")" || return
 	while IFS= read -r snapshot; do
 		mkdir "$work/unpacked"
-		snapshot_unpack "$snapshot" "$work/unpacked" && chosen="$snapshot"
+		if snapshot_unpack "$snapshot" "$work/unpacked"; then
+			chosen="$snapshot"
+		elif snapshot_readable "$snapshot"; then
+			no_space="true"
+		fi
 		rm -r "$work/unpacked"
-		[ -z "$chosen" ] || break
+		[ -z "$chosen$no_space" ] || break
 	done < <(session_snapshots "$session")
 	if [ -z "$chosen" ]; then
-		last_target "$session" || { rm -f "$last" "$last.hash"; false; }
+		last_target "$session" || { [ -n "$no_space" ] || rm -f "$last" "$last.hash"; false; }
 	elif snapshot_refresh "$chosen" && ln -s -- "$(basename "$chosen")" "$work/last"; then
 		last_target "$session" || { mv -f "$work/last" "$last" && echo "$chosen"; }
 	else
@@ -624,7 +639,7 @@ remove_old_backups() {
 	local session="$(_sanitize_session_for_path "$1")"
 	local delete_after="$2" max_snapshots="$3"
 	# Files written by older versions may still be readable by others.
-	chmod go-rwx "$(persist_dir)/${session}_"????????T??????* \
+	chmod go-rwx "$(persist_dir)/${session}_"????????T??????{.tgz,.txt,_pane_contents.tgz} \
 		"$(persist_dir)/${session}_last.hash" 2>/dev/null
 	# After a repair nothing is deleted in the same run.
 	[ -e "$(last_session_file "$1")" ] || { snapshot_last "$1" >/dev/null; return; }
@@ -661,7 +676,7 @@ read_retention() {
 prune_all_old_backups() {
 	shopt -s nullglob
 	local link session kept
-	for link in "$(persist_dir)/"*_last; do
+	for link in "$(persist_dir)/"{,.}*_last; do
 		session="$(basename "$link")"
 		# The filename is already sanitized; recover the real session name so
 		# remove_old_backups() (which sanitizes its raw-name argument itself)

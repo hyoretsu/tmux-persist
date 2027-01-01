@@ -624,8 +624,8 @@ migrate_legacy_snapshots() (
 		[ -e "$(last_session_file "$session")" ] && continue   # keep existing persist snapshot
 
 		rm -rf "$dir/save"; mkdir -p "$dir/save"
-		awk -F'\t' -v s="$session" \
-			'($1=="pane"||$1=="window"||$1=="grouped_session") && $2==s' \
+		session="$session" awk -F'\t' \
+			'($1=="pane"||$1=="window"||$1=="grouped_session") && $2==ENVIRON["session"]' \
 			"$old_file" > "$dir/save/layout"
 		# $session is intentionally left raw (unsanitized) here: this glob
 		# matches files extracted from the *old* tmux-resurrect archive, which

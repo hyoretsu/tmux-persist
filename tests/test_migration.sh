@@ -17,6 +17,7 @@ old="$DIR/tmux_resurrect_20260101T000000.txt"
 {
 	printf 'pane\ts1\t0\t1\t:*\t0\tbash\t:/tmp\t1\tbash\t:\n'
 	printf 'pane\ts2\t0\t1\t:*\t0\tbash\t:/tmp\t1\tbash\t:\n'
+	printf 'pane\ts\\b\t0\t1\t:*\t0\tbash\t:/tmp\t1\tbash\t:\n'
 	printf 'window\ts1\t0\t:bash\t1\t:*\tlayout\t:\n'
 	printf 'window\ts2\t0\t:bash\t1\t:*\tlayout\t:\n'
 } > "$old"
@@ -42,6 +43,8 @@ assert_contains     "$(cat "$ex/pane_contents/pane-s1:0.0" 2>/dev/null)" "S1_OLD
 assert_no_file      "$ex/pane_contents/pane-s2:0.0" "s1 snapshot has no s2 contents"
 assert_contains     "$(cat "$ex/layout")" "s1" "s1 layout present"
 assert_not_contains "$(cat "$ex/layout")" "	s2	" "s1 layout has no s2 lines"
+
+assert_contains "$(tar xzOf "$(echo "$DIR"/s*b_*.tgz)" ./layout)" 's\b' "a session with a backslash in its name keeps its layout"
 
 # --- idempotent: rerun does not error or duplicate ---
 before="$(ls "$DIR"/s1_*.tgz | wc -l | tr -d ' ')"

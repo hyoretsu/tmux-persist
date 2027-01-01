@@ -75,6 +75,10 @@ assert_eq "$(saved | tail -3)" $'❯ cd /; echo MARK_ONE\nMARK_ONE\n/' "prompt w
 bash_with '$ '
 start "printf '%s\n' one two; exec sleep 300" two
 assert_eq "$(saved | tail -2)" $'one\ntwo' "a program runs: its last line is saved"
+# "ok 1" is above "ok", like a command line above its bare prompt
+bash_with '$ '
+start "printf '%s\n' 'ok 1' ok; exec sleep 300" ok
+assert_eq "$(saved | tail -2)" $'ok 1\nok' "a program runs, and its last line starts one above it: it is saved (guard)"
 bash_with '$ '
 start "bash -c 'printf \"%s\n\" one two; read -r answer; exit'" two
 assert_eq "$(saved | tail -2)" $'one\ntwo' "a script of a shell runs: its last line is saved"
@@ -132,8 +136,8 @@ closing_bash() { # PS1 [login]
 	[ "$2" != login ] || options=-l
 	use_shell "env HOME='$SHELL_DIR/home' BASH_SILENCE_DEPRECATION_WARNING=1 bash $options"
 }
-closing_zsh() { # PS1 [RPS1]
-	printf "PS1=\$'%s'\nRPS1='%s'\nHISTFILE=\nzshexit() { %s; }\n" "$1" "$2" "$own_save" > "$SHELL_DIR/zsh-exit/.zshrc"
+closing_zsh() { # PS1 [RPS1 [command at the start]]
+	printf "PS1=\$'%s'\nRPS1='%s'\nHISTFILE=\nzshexit() { %s; }\n%s\n" "$1" "$2" "$own_save" "$3" > "$SHELL_DIR/zsh-exit/.zshrc"
 	use_shell "env ZDOTDIR='$SHELL_DIR/zsh-exit' zsh -d"
 }
 text_saved() { # without a clock on the right
@@ -187,14 +191,61 @@ if command -v zsh >/dev/null 2>&1; then
 	closing_zsh 'work\n❯ '
 	run 'echo MARK_ONE' MARK_ONE
 	closes_4_times "zsh, two-line prompt, Ctrl-d (guard)" $'work\n❯ '"$out"$'\nwork' C-d
-	# nothing was run, so the first save can't know that the line is a prompt
-	closing_zsh '%% '
-	close_shell C-d
-	for i in 1 2 3; do new_from_save; close_shell C-d; done
-	lines="$(text_saved | \grep -c .)"
-	[ "$lines" -le 1 ] && within=yes || within="no: $lines"
-	assert_eq "$within" yes "zsh, nothing run, 4 times Ctrl-d: at most one line (guard)"
 fi
+
+# Nothing is run, so the first close can't know that the line above is a prompt. It may
+# keep it once, and the next one its upper line, but after that no more lines may come.
+lines_saved() { text_saved | \grep -c .; }
+close_untouched_6_times() { # label [idle: every second time a save from outside, then the end]
+	local label="$1" i before="" lines="" counts="" more=no
+	for i in 1 2 3 4 5 6; do
+		[ "$i" = 1 ] || new_from_save
+		if [ "$2" = idle ] && [ $((i % 2)) = 0 ]; then
+			save w
+			tmuxp kill-session -t w
+		else
+			close_shell C-d
+		fi
+		lines="$(lines_saved)"
+		counts="$counts $lines"
+		[ "$i" -lt 3 ] || [ "$lines" -le "$before" ] || more=yes
+		[ "$i" != 2 ] || before="$lines"
+	done
+	assert_eq "$more" no "$label, nothing run, 6 closes: no more lines after the second (lines:$counts)"
+	[ "$more" = no ] || text_saved | sed 's/^/         /'
+}
+closing_bash '$ '
+close_untouched_6_times "bash (guard)"
+closing_bash 'work\n❯ '
+close_untouched_6_times "bash, two-line prompt"
+closing_bash 'work\n❯ ' login
+close_untouched_6_times "login bash, two-line prompt"
+if command -v zsh >/dev/null 2>&1; then
+	closing_zsh '%% '
+	close_untouched_6_times "zsh (guard)"
+	closing_zsh 'work\n❯ '
+	close_untouched_6_times "zsh, two-line prompt"
+	closing_zsh 'work\n❯ '
+	close_untouched_6_times "zsh, two-line prompt, every second time an idle save" idle
+	# The prompt is the same as where the last shell was closed, but not all above it.
+	echo 'news: first' > "$SHELL_DIR/news"
+	closing_zsh 'work\n❯ ' '' "cat '$SHELL_DIR/news'"
+	close_shell C-d
+	echo 'news: second' > "$SHELL_DIR/news"
+	new_from_save
+	close_shell C-d
+	assert_contains "$(text_saved)" 'news: first' "zsh, nothing run, another message at the next start: the first one stays (guard)"
+	assert_contains "$(text_saved)" 'news: second' "zsh, nothing run, another message at the next start: it stays too (guard)"
+fi
+# ... and work after such closes stays
+closing_bash 'work\n❯ '
+close_shell C-d
+new_from_save
+close_shell C-d
+new_from_save
+run 'seq 3' 3
+close_shell C-d
+assert_contains "$(text_saved)" $'❯ seq 3\n1\n2\n3' "bash, two-line prompt, work after closes without any: it stays (guard)"
 
 # The same picture without a shell that closes: everything is output.
 bash_with '$ '
@@ -210,6 +261,12 @@ tmuxp send-keys -t w: -l "echo one; echo two; $own_save; echo saved"
 tmuxp send-keys -t w: Enter
 poll_until 15 shows_at_prompt saved
 assert_eq "$(text_saved | tail -2)" $'one\ntwo' "a save typed below output: all output stays"
+# The same lines with the cursor behind spaces: a shell that closes leaves it in column 0.
+bash_with '$ '
+tmuxp send-keys -t w: -l "printf '%s\n' 'ok 1' ok; printf '  '; $own_save; echo; echo saved"
+tmuxp send-keys -t w: Enter
+poll_until 15 shows_at_prompt saved
+assert_eq "$(text_saved | tail -2)" $'ok 1\nok' "a save from inside, cursor not in column 0: all output stays (guard)"
 
 teardown
 remove_test_folder "$SHELL_DIR"

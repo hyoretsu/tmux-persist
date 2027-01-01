@@ -172,10 +172,69 @@ check_format_fails() { # format
 check_format_fails separate
 check_format_fails together
 check_call_fails "the capture of a pane"      "capture-pane -epJ * -t $(pane_id work:0.0)"
-check_call_fails "the cursor position"        "display -p -t $(pane_id work:0.0) -F #{cursor_y}"
+# the text arrives, but what follows it in the same call doesn't
+fail="tmux capture-pane -epJ -t $(pane_id work:0.0); exit 1" \
+	check_call_fails "the cursor position"    "*-t $(pane_id work:0.0)*#{cursor_y}*"
 check_call_fails "the list for the contents"  "list-panes -s -t $work -F #{pane_id}*#{history_size}*"
 check_call_fails "the pane list"              "list-panes -s -t $work -F pane*"
 check_call_fails "the window list"            "list-windows -t $work -F window*"
+
+# --- the text of a pane can't be written down, or not be read again ---
+# The save keeps the text in the file "capture" of its work folder. A folder in its place
+# can't be opened as a file, like a new file on a full disk. It is made right before the
+# panes are asked for their text, in every attempt or only in the first.
+block="for folder in '$TEST_PERSIST_DIR'/.save.*/; do /bin/mkdir \"\$folder/capture\"; done"
+fail="$block" check_call_fails "opening the file for the text" "list-panes -s -t $work -F #{pane_id}*#{history_size}*"
+
+# Each program that reads the file gives an error, one after another, and only awk, which
+# prints no text as it is, nothing before it. The others give the first line.
+# Programs are found in $PATH, where these come first. Reads by name only: "< file" and
+# builtins are not seen, so there must be at least one.
+for tool in awk cat cut grep head sed tail tr; do
+	cat > "$BIN_DIR/$tool" <<-STUB
+	#!/bin/bash
+	if [ -e "$BIN_DIR/reader" ] && [[ "\${@: -1}" == */capture ]]; then
+		echo $tool >> "$BIN_DIR/readers"
+		read -r number times < "$BIN_DIR/reader"
+		if [ "\$number" = "\$(/usr/bin/wc -l < "$BIN_DIR/readers" | /usr/bin/tr -d ' ')" ]; then
+			if [ "\$times" = always ]; then : > "$BIN_DIR/readers"; else /bin/rm -f "$BIN_DIR/reader"; fi
+			[ $tool = awk ] || /usr/bin/head -1 "\${@: -1}"
+			echo "$tool: Input/output error" >&2
+			exit 1
+		fi
+	fi
+	exec "$(type -P "$tool")" "\$@"
+	STUB
+	chmod +x "$BIN_DIR/$tool"
+done
+only="$(tmuxp new-session -d -P -F '#{session_id}' -s reads)"   # one pane, so that the readers can be counted
+read_fails() { echo "$1 $2" > "$BIN_DIR/reader"; : > "$BIN_DIR/readers"; }
+show reads: READS_0
+save reads
+show reads: READS_1
+next_second
+read_fails 0 once
+save reads
+readers=($(cat "$BIN_DIR/readers"))
+[ "${#readers[@]}" -ge 1 ] && _ok "programs that read the text again: seen" || _ko "programs that read the text again: none seen, so the next rows test nothing"
+for ((reader = 1; reader <= ${#readers[@]}; reader++)); do
+	name="${readers[reader - 1]}"
+	show reads: "READ_$reader"
+	before="$(state)"
+	next_second
+	read_fails "$reader" always
+	save reads
+	assert_unchanged "$before" "reading the text again always fails ($name): nothing in the persist dir changed"
+	next_second
+	read_fails "$reader" once
+	save reads
+	assert_no_file "$BIN_DIR/reader" "reading the text again fails once ($name): failed as planned"
+	assert_contains "$(contents reads 0.0)" "READ_$reader" "reading the text again fails once ($name): saved with its contents"
+done
+for tool in awk cat cut grep head sed tail tr; do rm -f "$BIN_DIR/$tool"; done
+rm -f "$BIN_DIR/reader" "$BIN_DIR/readers"
+tmuxp kill-session -t reads
+
 before="$(state)"
 next_second
 show work: GROUPS

@@ -106,7 +106,8 @@ you reload the config. Only a server that is less than a minute old restores rig
 - **If you close the first terminal while it waits,** the next one can wait for up to 60
   seconds too. The restore goes on.
 - **Use `tmux new -A -s <name>`** to start tmux. `tmux new -s <name>` fails with
-  "duplicate session" if that session was restored.
+  "duplicate session" if that session was restored. Plain `tmux` adds a new numbered
+  session at every start, which is saved and comes back at the next one.
 - **Closed sessions come back too,** also those you closed on purpose. Sessions that were
   last saved long before the others are skipped, as with
   [`restore.sh all`](restoring_previously_saved_environment.md#restoring-everything-at-once).

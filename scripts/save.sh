@@ -141,11 +141,21 @@ _save_command_strategy_file() {
 	fi
 }
 
+# Prints the locale to run the strategy in, or nothing if the current one will do. In
+# others, ps on macOS prints "é" as "M-CM-)". Linux lists "C.UTF-8" as "C.utf8".
+strategy_locale() {
+	[ "$(locale charmap 2>/dev/null)" != "UTF-8" ] || return
+	locale -a 2>/dev/null | LC_ALL=C awk '
+		{ name = tolower($0); sub(/utf-8$/, "utf8", name); listed[name] = $0 }
+		END { print ("c.utf8" in listed ? listed["c.utf8"] : listed["en_us.utf8"]) }
+	'
+}
+
 pane_full_command() {
-	local pane_pid="$1"
+	local pane_pid="$1" strategy_locale="$2"
 	local strategy_file="$(_save_command_strategy_file)"
 	# execute strategy script to get pane full command
-	$strategy_file "$pane_pid"
+	env ${strategy_locale:+"LC_ALL=$strategy_locale"} "$strategy_file" "$pane_pid"
 }
 
 number_nonempty_lines_on_screen() {
@@ -259,14 +269,14 @@ dump_grouped_session_line() {
 
 # translates pane pid to process command running inside a pane
 dump_panes() {
-	local full_command
+	local full_command strategy_locale="$(strategy_locale)"
 	dump_panes_raw "$1" |
 		while IFS=$d read -r line_type session_name window_number window_active window_flags pane_index pane_title dir pane_active pane_command pane_pid history_size; do
 			# not saving panes from grouped sessions
 			if is_session_grouped "$session_name"; then
 				continue
 			fi
-			full_command="$(pane_full_command $pane_pid)"
+			full_command="$(pane_full_command "$pane_pid" "$strategy_locale")"
 			# Never saved in part: a newline or tab would also forge a layout line
 			# or field.
 			case "$full_command" in *$'\n'*|*$'\t'*) full_command="" ;; esac

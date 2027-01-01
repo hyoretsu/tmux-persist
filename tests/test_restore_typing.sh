@@ -85,6 +85,78 @@ long_commands() {
 	tmuxp set -g @persist-processes prog
 }
 
+# --- shells without a line editor ---
+# The terminal itself collects the line there, and drops what is over its limit.
+case "$(uname)" in Linux) LINE_LIMIT=4095 ;; *) LINE_LIMIT=1023 ;; esac   # bytes, without the line end
+type_through_buffer() { # pane text
+	printf '%s\r' "$2" | tmuxp load-buffer -b typed -
+	tmuxp paste-buffer -d -r -b typed -t "$1"
+}
+_line_arrived() { [ -s "$WORK/line" ]; }
+# What a terminal gives to "head" when a line of this length is typed.
+typed_line() { # length
+	local text="$(repeated x "$1")"
+	rm -f "$WORK/line"
+	new_idle limit
+	type_line "$pane" "head -n 1 > $WORK/line"
+	_runs_head() { [ "$(pane_value "$pane" '#{pane_current_command}')" = head ]; }
+	poll_until 10 _runs_head || _ko "setup: head does not run"
+	type_through_buffer "$pane" "$text"
+	poll_until 2 _line_arrived
+	[ "$(cat "$WORK/line")" = "$text" ] && echo "in full" || echo "not in full"
+	tmuxp kill-session -t limit
+}
+_lines_arrived() { [ "$(cat "$WORK/lines" 2>/dev/null | wc -l)" -ge "$1" ]; } # number
+without_line_editor() {
+	local label shell how text first second
+	assert_eq "$(typed_line "$LINE_LIMIT")" "in full" "a line of $LINE_LIMIT bytes arrives in a terminal"
+	assert_eq "$(typed_line $((LINE_LIMIT + 1)))" "not in full" "a line of $((LINE_LIMIT + 1)) bytes does not"
+	printf '%s\n' '#!/bin/bash' "printf '%s\n' \"\$*\" >> '$WORK/lines'" > "$WORK/bin/lines"
+	chmod +x "$WORK/bin/lines"
+	first="lines first $(repeated "some text " $((LINE_LIMIT * 2 / 3)))x"
+	second="lines second $(repeated "more text " $((LINE_LIMIT * 2 / 3)))x"
+	for shell in "/bin/dash" "/bin/bash --norc --noprofile --noediting"; do
+		[ -x "${shell%% *}" ] || continue
+		for how in "at the limit" "over the limit" "several lines"; do
+			label="${shell%% *} without a line editor, $how"
+			tmuxp set -g default-command "env PS1=RDY HISTFILE= $shell"
+			tmuxp set -g @persist-processes "prog lines"
+			case "$how" in
+				"at the limit") text="lines $(repeated "some text " $((LINE_LIMIT - 7)))x" ;;
+				"over the limit") text="lines $(repeated "some text " $((LINE_LIMIT - 6)))x" ;;
+				"several lines")
+					text="many"
+					# Each line has the arrow, because the setting is read line by line.
+					tmuxp set -g @persist-processes "\$'many->$first\\n->$second'" ;;
+			esac
+			rm -f "$WORK/lines"
+			begin_snapshot lines
+			add_window 0 saved 1 '*'
+			add_pane 0 0 "$text" "" 1
+			end_snapshot
+			restore_run lines quiet lines
+			case "$how" in
+				"at the limit")
+					poll_until 10 _lines_arrived 1
+					assert_eq "$(length_and_sum "$(cat "$WORK/lines" 2>/dev/null)")" "$(length_and_sum "${text#lines }")" "$label: the command arrives in full"
+					assert_eq "$(run_errors lines)" "" "$label: nothing is reported" ;;
+				"over the limit")
+					wait_prompt "$(live_panes lines)"
+					assert_eq "$(screen "$(live_panes lines)")" RDY "$label: nothing is typed"
+					assert_eq "$(cat "$WORK/lines" 2>/dev/null)" "" "$label: nothing is started"
+					assert_says lines "too long" "$label: the message says why" ;;
+				"several lines")
+					poll_until 10 _lines_arrived 2
+					text="${first#lines }"$'\n'"${second#lines }"
+					assert_eq "$(length_and_sum "$(cat "$WORK/lines" 2>/dev/null)")" "$(length_and_sum "$text")" "$label: each arrives in full"
+					assert_eq "$(run_errors lines)" "" "$label: nothing is reported" ;;
+			esac
+			end_case "$label"
+		done
+	done
+	tmuxp set -g @persist-processes prog
+}
+
 # --- the user's paste buffers ---
 buffers() {
 	tmuxp list-buffers -F '#{buffer_name} #{buffer_size}' | while read -r name size; do
@@ -138,6 +210,6 @@ buffers_stay() {
 
 restore_setup
 assert_ps_works
-run_cases synchronized_live_window synchronized_everywhere long_commands buffers_stay
+run_cases synchronized_live_window synchronized_everywhere long_commands without_line_editor buffers_stay
 restore_teardown
 finish

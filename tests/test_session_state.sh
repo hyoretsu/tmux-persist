@@ -355,6 +355,30 @@ assert_not_contains "$(run_messages B)" "saved!" "manual save during a restore, 
 si_check "manual save during a restore, nothing changed"
 end_restore
 
+# --- a session that closes while an automatic save checks its age ---
+# Last, because tmux 3.2a can end its server here.
+label="a session closes during the check of its age"
+tmuxp set-hook -g session-created "run-shell 'true restore.sh'"
+tmuxp new-session -d -s aa 'exec cat'
+new_case aa alpha beta
+set_state alpha "done"
+set_state beta "done"
+printf '0.0\tOWN_aa_0_0\t\n' > "$WORK/expected/aa.panes"
+printf '0\twin0\n' > "$WORK/expected/aa.windows"
+make_snapshot aa 20200101T000000 old; point_last aa "$made"
+server="$(tmuxp display-message -p '#{pid}')"
+printf '"$SI_REAL_tmux" kill-session -t aa: && : > %q\n' "$WORK/closed" > "$WORK/close"
+si_act A before 'tmux *@persist-marks*' "$WORK/close" 1
+new_word new
+say alpha:0.0 "$word"
+run A "$SAVE" quiet all
+assert_eq "$(ls "$WORK/closed" 2>/dev/null)" "$WORK/closed" "$label: it was closed right before the check"
+assert_eq "$(tmuxp display-message -p '#{pid}' 2>&1)" "$server" "$label: the server goes on"
+assert_eq "$(tmuxp list-sessions -F '#{session_name}' 2>/dev/null | tr '\n' ' ')" "alpha beta " "$label: the other sessions are still there"
+assert_contains "$(last_text alpha)" "$word" "$label: another session is saved"
+assert_eq "$(last_of aa) $(session_snapshots aa)" "aa_20200101T000000.tgz aa_20200101T000000.tgz" "$label: its snapshot stays"
+si_check "$label"
+
 detach_all_control_clients
 fixture_teardown
 finish

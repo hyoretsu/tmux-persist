@@ -58,13 +58,12 @@ overwrite_option="@persist-never-overwrite"
 hook_prefix="@persist-hook-"
 
 # Snapshots older than this many days are erased automatically (on save and on
-# server start). When all of a session's snapshots expire, its "last" pointer
-# and pane-contents archive are removed too.
+# server start), except for the latest one of each session.
 delete_backup_after_option="@persist-delete-backup-after"
 default_delete_backup_after="7" # days
 
 # Keep at most this many snapshots per session (the newest ones). Older extras
-# are erased regardless of age. 0 means unlimited (only age-based pruning).
+# are erased once they are an hour old. 0 means unlimited (only age-based pruning).
 max_snapshots_option="@persist-max-snapshots"
 default_max_snapshots="0"
 

@@ -51,6 +51,35 @@
   Old snapshots are also kept if tmux can't be asked for the retention settings,
   and by a save that saved nothing. Restore skips a missing or 0-byte snapshot
   instead of failing, which could close an auto-restored session immediately.
+- Saves that overlap no longer damage each other. Before, two saves at the same time,
+  or one started right after another was killed, could store the panes of one session
+  under the name of another. Each save now works in its own hidden folder, and a
+  snapshot appears under its final name only when it is complete.
+- Restores that overlap no longer take each other's pane contents or windows. Each
+  restore now works in its own hidden folder instead of `restore/` in the persist dir.
+- A session whose name continues like a snapshot file of another one, such as
+  `work_20260101T000000.x` next to `work`, no longer has its snapshots erased with those
+  of the other. Old snapshots of sessions whose name starts with a dot are now erased
+  like all others.
+- A snapshot is never overwritten. Saving a session twice within a second now makes two
+  snapshots, which can take up to a second longer.
+- The latest snapshot of a session is never erased, however old it is. Before, a
+  closed session disappeared after 8 days. Older snapshots still follow
+  `@persist-delete-backup-after`.
+- With `@persist-max-snapshots` set, snapshots less than an hour old are kept until a
+  later save, so there can be more than the limit for a while.
+- If the latest snapshot is missing or damaged, saving recovers from it. A
+  `<session>_last` link that names a missing file is pointed at the newest complete
+  snapshot, and a damaged snapshot no longer makes the next save skip the session as
+  unchanged.
+- If a restore was interrupted, automatic saves leave that session alone, so they can't
+  replace its snapshot with a half-restored one. A message says so. Saving resumes when
+  you restore the session again or save it with the save key.
+- Automatic saves skip a session while it is being restored and for a minute after that.
+  A save with the key during a restore says that the session was not saved and why.
+- Automatic saves skip a new session that has a snapshot for its first minute if
+  auto-restore is on, so that they can't save it before it is restored.
+- An automatic save that fails writes the session's name to stderr.
 - A manual save that could not save a session now names it instead of showing
   "Tmux environment saved!". That includes a snapshot that could not be written
   completely and a `post-save-layout` hook that calls `exit`.

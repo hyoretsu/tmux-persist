@@ -187,7 +187,62 @@ for format in together separate; do
 	si_check "$label"
 done
 
+# --- snapshots of both formats with the same time in the name ---
+both_formats() { # seconds-ago
+	new_case
+	limit 0
+	use_format separate; snapshot 20200102T000000 "$1"; layout_file="$made"
+	use_format together; snapshot 20200102T000000 "$1"; archive="$made"
+}
+label="same time in both formats, the link names the .txt"
+both_formats $day
+limit 1
+point_last alpha "$layout_file"
+plain_prune
+assert_deleted "$archive" "$label: the .tgz goes"
+assert_kept "$layout_file" "$label: the .txt stays, with its contents file"
+assert_last_complete alpha "$label: and is complete"
+label="same time in both formats, the link names the .tgz"
+both_formats $((9 * day))
+point_last alpha "$archive"
+plain_prune
+assert_deleted "$layout_file" "$label: the .txt goes, with its contents file"
+assert_last_complete alpha "$label: the .tgz stays"
+label="same time in both formats, the link names a later one"
+both_formats $((9 * day))
+snapshot 20200103T000000 0
+point_last alpha "$made"
+plain_prune
+assert_eq "$(all_files | grep alpha_20200102)" "" "$label: all three files go"
+
+# --- sessions whose files look like snapshots of alpha ---
+for format in together separate; do
+	use_format "$format"
+	limit 2
+	for other in $CONFUSING_NAMES; do
+		label="prune next to $other ($format)"
+		borrow_panes alpha "$other"
+		new_case
+		for name in alpha "$other"; do
+			for i in 1 2 3; do make_snapshot "$name" "2020010${i}T000000" text $day; done
+			point_last "$name" "$made"
+			touch -h -t 202001010000 "$DIR/${name}_last"
+			touch_days_ago 1 "$DIR/${name}_last.hash"
+		done
+		extension="${made##*.}"
+		plain_prune
+		for name in alpha "$other"; do
+			assert_eq "$(session_snapshots "$name" | tr '\n' ' ')" "${name}_20200102T000000.$extension ${name}_20200103T000000.$extension " \
+				"$label: the newest two of $name stay, the third goes"
+			assert_eq "$(last_of "$name")|$(cat "$DIR/${name}_last.hash" 2>/dev/null)" \
+				"${name}_20200103T000000.$extension|hash of ${name}_20200103T000000.$extension" "$label: link and hash of $name stay"
+			assert_last_complete "$name" "$label: the latest of $name is complete"
+		done
+	done
+done
+
 # --- a whole prune while a save is held ---
+use_format separate
 limit 1
 for place in refresh state answer compare switch switched; do
 	label="prune while a save is held at: $place"

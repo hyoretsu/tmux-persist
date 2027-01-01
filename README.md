@@ -128,12 +128,11 @@ You should now be able to use the plugin.
   disconnect, exit and session creation (`@persist-save-on-exit`,
   `@persist-auto-restore`).
 - Snapshots older than 7 days are erased automatically. Change the window
-  with `set -g @persist-delete-backup-after '<days>'`. When all of a session's
-  snapshots expire, the session is forgotten entirely (its `last` pointer and
-  pane contents go too).
+  with `set -g @persist-delete-backup-after '<days>'`. The latest snapshot of each
+  session is always kept, however old it is.
 - Optionally cap how many snapshots each session keeps with
   `set -g @persist-max-snapshots '<n>'` (default `0` = unlimited). Extras beyond
-  the newest `n` are erased regardless of age.
+  the newest `n` are erased once they are an hour old.
 - A save whose content (layout + pane contents) is identical to the session's
   latest snapshot writes no new file — the existing snapshot's timestamp is
   refreshed instead, so frequent auto-saves on detach don't pile up duplicates.

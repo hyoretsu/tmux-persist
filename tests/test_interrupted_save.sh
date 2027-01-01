@@ -178,13 +178,15 @@ assert_unchanged "$before" "the windows of a grouped session fail: nothing in th
 save wor
 assert_no_file "$TEST_PERSIST_DIR/wor_last" "the start of a session's name is not its name"
 
-# another save, for a session called "other", writes to the same staging folder
+# something writes the layout of a session called "other" to the save's work folder
 before="$(state)"
 next_second
 printf 'pane\tother\t0\t1\t:*\t0\tt\t:/tmp\t1\tsh\t:\nwindow\tother\t0\t:sh\t1\t:*\tx\t:\n' > "$BIN_DIR/foreign"
-arm 'capture-pane -epJ *' "$again; cat '$BIN_DIR/foreign' > '$TEST_PERSIST_DIR/save/layout'"
+arm 'capture-pane -epJ *' "$again; for staged in '$TEST_PERSIST_DIR'/.save.*/layout; do [ -s \"\$staged\" ] && /bin/cat '$BIN_DIR/foreign' > \"\$staged\" && echo \"\$staged\" >> '$BIN_DIR/injected'; done"
 save work
 rm -f "$BIN_DIR/armed" "$BIN_DIR/foreign"
+assert_file "$BIN_DIR/injected" "the staged layout is of another session: it was replaced during the save"
+assert_eq "$(find "$TEST_PERSIST_DIR" -name '.save.*')" "" "the staged layout is of another session: no work folder is left"
 assert_unchanged "$before" "the staged layout is of another session: nothing in the persist dir changed"
 
 # without the folder's name, nothing may go to the default one
@@ -280,17 +282,21 @@ assert_file "$old" "pruning: saving a missing session deletes nothing"
 save zz
 assert_no_file "$old" "pruning: the next save that works does"
 
-# a session that could not be saved keeps its old snapshot, others are pruned
+# a session that could not be saved keeps its old snapshots, others are pruned
 tmuxp new-session -d -s old
 save old
 last="$TEST_PERSIST_DIR/$(readlink "$TEST_PERSIST_DIR/old_last")"
 touch_days_ago 10 "$last"
+older="$TEST_PERSIST_DIR/old_20200101T000000.tgz"
+: > "$older"
+touch_days_ago 30 "$older"
 : > "$old"
 touch_days_ago 30 "$old"
 arm 'list-windows -t old* -F window*' "tmux kill-session -t old"
 save all
 fired "pruning after a dropped save"
 assert_file "$last" "pruning: a dropped save keeps the session's old snapshot"
+assert_file "$older" "pruning: a dropped save keeps the session's older snapshots too"
 assert_file "$TEST_PERSIST_DIR/old_last" "pruning: a dropped save keeps its last pointer"
 assert_no_file "$old" "pruning: the other sessions are pruned"
 

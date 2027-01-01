@@ -44,7 +44,8 @@ if [ "$SAVE_ALL" != "true" ]; then
 fi
 
 # While FAILED_CALLS names a file, failed tmux calls are noted there, with the pane
-# or window that FAILED_FOR says they were for.
+# or window that FAILED_FOR says they were for. stage_session creates it. If a note can't
+# be written, the file is removed, and no later note makes it again: missing means failed.
 FAILED_CALLS=""
 FAILED_FOR="-"
 tmux() {
@@ -54,7 +55,7 @@ tmux() {
 	return "$status"
 }
 note_failure() {
-	[ -z "$FAILED_CALLS" ] || echo "$FAILED_FOR" >> "$FAILED_CALLS"
+	[ -z "$FAILED_CALLS" ] || { [ -f "$FAILED_CALLS" ] && echo "$FAILED_FOR" >> "$FAILED_CALLS"; } || rm -f "$FAILED_CALLS"
 }
 
 grouped_sessions_format() {
@@ -163,46 +164,23 @@ pane_full_command() {
 	fi
 }
 
-number_nonempty_lines_on_screen() {
-	local pane_id="$1"
-	tmux capture-pane -pJ -t "$pane_id" |
-		sed '/^$/d' |
-		wc -l |
-		sed 's/ //g'
-}
-
-# tests if there was any command output in the current pane
-pane_has_any_content() {
-	local pane_id="$1"
-	local history_size="$(tmux display -p -t "$pane_id" -F "#{history_size}")"
-	local cursor_y="$(tmux display -p -t "$pane_id" -F "#{cursor_y}")"
-	# doing "cheap" tests first
-	[ "$history_size" -gt 0 ] || # history has any content?
-		[ "$cursor_y" -gt 0 ] || # cursor not in first line?
-		[ "$(number_nonempty_lines_on_screen "$pane_id")" -gt 1 ]
-}
-
-# True when the trailing content of the pane is a shell prompt rather than a live
-# full-screen program - the cursor is at or below the last non-blank row. That
-# covers both an idle shell (cursor on its prompt) and a shell that just exited
-# via Ctrl-d/EOF (cursor jumped past the prompt to the bottom). It is false only
-# when the cursor sits ABOVE the last content, i.e. a full-screen app (vim, less)
-# is drawing - exactly when the trailing lines must not be treated as a prompt.
-# Capture the visible rows without -J so row indices line up with #{cursor_y}.
-pane_prompt_at_bottom() {
-	local pane_id="$1"
-	local cursor_y="$(tmux display -p -t "$pane_id" -F "#{cursor_y}")"
-	local last_row="$(tmux capture-pane -ep -t "$pane_id" |
-		awk -v esc="$(printf '\033')" '
-			function visible(s) {
-				gsub(esc "\\[[0-9;?]*[ -/]*[@-~]", "", s)
-				gsub(esc "\\][^\007]*\007", "", s)
-				gsub(/[ \t]+$/, "", s)
-				return s
-			}
-			{ if (visible($0) != "") last = NR }
-			END { print last - 1 }')"
-	[ "$cursor_y" -ge "$last_row" ] 2>/dev/null
+# Prints how many lines of a capture are text, and the filter for them. The last line is
+# a prompt if a shell is in the foreground and the cursor is on that line, not below it.
+# A shell that saves while it exits has put the cursor on the empty row below.
+capture_filter() { # capture, "true" if the save was called from inside the pane
+	LC_ALL=C awk -v inside="$2" '
+		{ line[NR] = $0 }
+		END {
+			if (split(line[NR], fact, " ") != 4) exit
+			cursor_x = fact[1]; cursor_row = fact[2] + 1; height = fact[3]; shell = fact[4]
+			lines = NR - 1 - height
+			for (last = height; last > 0 && line[lines + last] ~ /^[ \t]*$/; last--);
+			if (cursor_row == last && shell == 1) filter = "strip_trailing_prompt"
+			else if (cursor_row > last && cursor_x == 0 && inside == "true") filter = "strip_trailing_prompt closing"
+			else filter = "strip_trailing_blank_lines"
+			print lines, filter
+		}
+	' "$1"
 }
 
 capture_pane_contents() {
@@ -211,20 +189,21 @@ capture_pane_contents() {
 	local pane_contents_area="$3"
 	local file="$4"
 	local FAILED_FOR="$pane_id"
-	if pane_has_any_content "$pane_id"; then
-		if [ "$pane_contents_area" = "visible" ]; then
-			start_line="0"
-		fi
-		# Drop trailing blank lines (incl. escape-only prompt redraws) so a
-		# Ctrl-d exit doesn't leave a gap of empty lines in the snapshot. When the
-		# pane's trailing content is a shell prompt (idle, or just exited via EOF),
-		# drop that prompt too: the restored shell redraws its own, so keeping it
-		# yields a duplicate that piles up across save/restore cycles.
-		local filter="strip_trailing_blank_lines"
-		pane_prompt_at_bottom "$pane_id" && filter="strip_trailing_prompt"
-		tmux capture-pane -epJ -S "$start_line" -t "$pane_id" |
-			"$filter" > "$file" || note_failure
+	local capture="$PERSIST_STAGING/capture" inside="false" lines filter
+	local shells='^((ba|z|fi|da|k|mk|a|c|tc|ya)?sh|nu|elvish|pwsh)$'
+	if [ "$pane_contents_area" = "visible" ]; then
+		start_line="0"
 	fi
+	[ "$TMUX_PANE" != "$pane_id" ] || inside="true"
+	# The text, the rows on screen and the facts about them, in one call: a program could
+	# print something between two.
+	tmux capture-pane -epJ -S "$start_line" -t "$pane_id" \; \
+		capture-pane -p -t "$pane_id" \; \
+		display-message -p -F "#{cursor_x} #{cursor_y} #{pane_height} #{||:#{m/r:$shells,#{pane_current_command}},#{==:#{pane_current_command},#{b:default-shell}}}" \
+		-t "$pane_id" > "$capture" || { note_failure; return; }   # also if the file can't be opened
+	read -r lines filter < <(capture_filter "$capture" "$inside")
+	[ -n "$filter" ] && ( set -o pipefail; head -n "$lines" "$capture" | $filter > "$file" ) || note_failure
+	[ -s "$file" ] || rm -f "$file"   # nothing to restore
 }
 
 get_active_window_index() {
@@ -324,6 +303,7 @@ stage_session() {
 	local session="$1" layout_file="$(snapshot_layout_file "save")"
 	staging_empty
 	local FAILED_CALLS="$PERSIST_STAGING/failed_calls"
+	: > "$FAILED_CALLS"
 
 	if is_session_grouped "$session"; then
 		# grouped sessions share the original session's layout, so we only
@@ -348,13 +328,15 @@ list_live_panes() {
 	tmux list-panes -s -t "$SAVE_TARGET" -F "#{pane_id}${d}#{window_id}${d}#{window_index}${d}#{pane_index}${d}#{session_id} #{session_created} #{pid}${d}#{session_name}" 2>/dev/null
 }
 
-# True if a call for the staged snapshot failed. Calls for a pane or window that is no
-# longer among the live ones ($1) don't count: it closed in the meantime.
+# True if a call for the staged snapshot failed, or if that can't be told. Calls for a
+# pane or window that is no longer among the live ones ($1) don't count: it closed in the
+# meantime.
 staging_failed() {
 	local live="$1" id
+	[ -r "$PERSIST_STAGING/failed_calls" ] || return 0
 	while IFS= read -r id; do
 		[[ "$id" == "-" || "$d${live//$'\n'/$d}$d" == *"$d$id$d"* ]] && return
-	done 2>/dev/null < "$PERSIST_STAGING/failed_calls"
+	done < "$PERSIST_STAGING/failed_calls"
 	return 1
 }
 

@@ -38,6 +38,7 @@ bash, ksh, dash, POSIX `sh` — `trap … EXIT` (`~/.bashrc`, `~/.kshrc`, `$ENV`
 
     if [ -n "$TMUX" ]; then
       _persist_save_on_exit() {
+        set +m   # or bash can print "child setpgid: Operation not permitted" here
         script="$(tmux show-option -gqv @persist-save-script-path)"
         [ -n "$script" ] && "$script" quiet -- "$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}')" >/dev/null 2>&1
       }

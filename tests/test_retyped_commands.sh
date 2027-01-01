@@ -125,6 +125,10 @@ assert_eq "$(typed 'foo ;pwned;#' "\"foo->echo \\\$'prefix\\\\' *'\"")" '' "inli
 assert_eq "$(typed 'foo,bar a,b' '"foo,bar->echo *"')" 'echo a,b' "inline strategy: a comma in the program's name"
 typed_xpg_echo() { shopt -s xpg_echo; typed "$@"; }
 assert_eq "$(typed_xpg_echo '/r/rails server a\\;pwned' "$inline")" "cd /r && rails s 'a'\\\\''\\\\';pwned'" "inline strategy: backslashes survive xpg_echo"
+mkdir "$BIN_DIR/glob"
+touch "$BIN_DIR/glob/\$(command pwned glob)"
+(cd "$BIN_DIR/glob" && PATH="$BIN_DIR:$PATH" typed 'x a b' '"x->foo * && bar"' >/dev/null)
+pwned glob && _ko "inline strategy: a file name is not run" || _ok "inline strategy: a file name is not run"
 # GNU sed runs commands with the "e" flag.
 typed "/r/rails server ;echo gnu >> $PWNED_LOG;#,e;#" "$inline" >/dev/null 2>&1
 pwned gnu && _ko "inline strategy: arguments are not run by sed" || _ok "inline strategy: arguments are not run by sed"
@@ -307,7 +311,10 @@ assert_saved $'tail a\nb' ':' "a single command with a newline is not saved"
 touch "$BIN_DIR/busybox"
 assert_saved 'tail x;y' ':tail x;y' "pgrep without -d: a single process is saved"
 assert_saved $'tail a\nb' ':' "pgrep without -d: a command with a newline is not saved"
-rm -f "$BIN_DIR/single" "$BIN_DIR/busybox"
+assert_saved $'tail a\n' ':' "pgrep without -d: a command ending in a newline is not saved"
+rm -f "$BIN_DIR/single"
+assert_saved 'tail x;y' ':' "pgrep without -d: nothing is saved for several processes"
+rm -f "$BIN_DIR/busybox"
 head -c 200000 /dev/zero | tr '\0' x > "$BIN_DIR/command"
 SECONDS=0
 PATH="$BIN_DIR/stub:$PATH" "$PLUGIN_DIR/save_command_strategies/pgrep.sh" 55 | wc -c | grep -q 200001 && [ "$SECONDS" -lt 3 ] &&
@@ -387,14 +394,59 @@ ln -sf old-dir_20200101T000000.txt "$TEST_PERSIST_DIR/old-dir_last"
 restore old-dir
 assert_contains "$(tmuxp display-message -p -t old-dir: '#{pane_current_path}')" "/names/El Gato" "an old snapshot's escaped space in a directory"
 
+# --- backslashes, through a real save and restore ---
+tmuxp kill-session -t old-dir
+echo other > "$BIN_DIR/command"
+BACKSLASHES=('a\b' 'a\\b' 'x\' 'a\;' 'El\ Gato' '$HOME')
+live_state() { tmuxp list-panes -s -t real -F '#{window_index} #{window_name} #{pane_title} #{pane_current_path}'; }
+tmuxp new-session -d -s real
+for ((i = 0; i < ${#BACKSLASHES[@]}; i++)); do
+	name="${BACKSLASHES[i]}"
+	mkdir -p "$BIN_DIR/real/$name"
+	# A ";" at the end needs a backslash for tmux itself.
+	[[ "$name" == *\; ]] && name="${name%;}\\;"
+	tmuxp new-window -d -t "real:$((i + 1))" -c "$BIN_DIR/real/$name"
+	tmuxp rename-window -t "real:$((i + 1))" "$name"
+	tmuxp select-pane -t "real:$((i + 1))" -T "$name"
+done
+sleep 1
+before="$(live_state)"
+for name in "${BACKSLASHES[@]}"; do assert_contains "$before" "/real/$name" "before saving, a pane is in $name"; done
+for cycle in 1 2; do
+	save real
+	tmuxp kill-session -t real
+	restore real
+	assert_eq "$(live_state)" "$before" "backslashes are the same after $cycle save and restore"
+done
+tmuxp kill-session -t real
+
+# --- a pane line of tmux-resurrect before 2021-08: window name, no title ---
+mkdir "$BIN_DIR/two"
+{
+	printf 'pane\tv2\t0\t:ed\t1\t:*\t0\t:%s\t1\ttail\t:tail -f x\n' "$BIN_DIR/names/El\\ Gato"
+	printf 'pane\tv2\t0\t:ed\t1\t:*\t1\t:%s\t0\tbash\t:\n' "$BIN_DIR/two"
+	printf 'pane\tv2\t1\t:two\t0\t:-\t0\t:%s\t1\tbash\t:\n' "$BIN_DIR/two"
+	printf 'pane\tv2\t1\t:two\t0\t:-;\t0\t:%s\t1\tbash\t:\n' "$BIN_DIR/two"
+	printf 'window\tv2\t0\t1\t:*\tx\nwindow\tv2\t1\t0\t:-\tx\n'
+} > "$TEST_PERSIST_DIR/v2_20200101T000000.txt"
+ln -sf v2_20200101T000000.txt "$TEST_PERSIST_DIR/v2_last"
+restore v2
+assert_eq "$(tmuxp list-panes -s -t v2 -F '#{window_index} #{pane_current_path}' | sed 's, .*/, ,')" "$(words '0 El Gato' '0 two' '1 two')" "an old tmux-resurrect snapshot is restored, without its forged line"
+tmuxp kill-session -t v2
+
 # --- a forged number is not run as a tmux command (last: it stopped the server) ---
 {
 	printf 'pane\tforged\t0\t1\t:*\t0\tt\t:/\t1\tx\t:\n'
+	printf 'pane\tforged\t0\t1\t:*\t0;\tt\t:/\t1\tx\t:\n'
 	printf 'window\tforged\t0;\t:x\t1\t:*\tkill-server\toff\n'
+	printf 'grouped_session\tforged-alternate\tforged\t:0;\t:0\n'
+	printf 'grouped_session\tforged-active\tforged\t:0\t:0;\n'
 } > "$TEST_PERSIST_DIR/forged_20200101T000000.txt"
 ln -sf forged_20200101T000000.txt "$TEST_PERSIST_DIR/forged_last"
 restore forged
 tmuxp has-session -t forged 2>/dev/null && _ok "a forged window number is ignored" || _ko "a forged window number is ignored"
+assert_eq "$(live_pane_count forged)" 1 "a forged pane number is ignored"
+assert_not_contains "$(tmuxp list-sessions -F '#{session_name}')" forged- "a forged window number of a grouped session is ignored"
 
 teardown
 rm -rf "$BIN_DIR"

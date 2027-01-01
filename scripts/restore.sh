@@ -221,14 +221,14 @@ escape_argument() {
 escape_name() { escape_argument "$1" 27; }
 escape_dir() { escape_argument "$1" 0; }
 
-# Sets a window name or pane title with the given command. Some tmux versions
-# double backslashes when they store it. The saved text already has them doubled
-# then, so undo that if it did not come back as it was.
+# Sets a window name or pane title with the given command. Some tmux versions put
+# a backslash before some characters when they store it. The saved text already has
+# those then, so remove one level if it did not come back as it was.
 set_text() { # text target format command...
 	local text="$1" target="$2" format="$3"; shift 3
 	"$@" "$(escape_name "$text")"
 	[[ "$text" != *\\* ]] || [ "$(tmux display-message -p -t "$target" "$format")" = "$text" ] ||
-		"$@" "$(escape_name "$(printf '%s\n' "$text" | sed 's/\\\\/\\/g')")"
+		"$@" "$(escape_name "$(printf '%s\n' "$text" | LC_ALL=C sed 's/\\\(.\)/\1/g')")"
 }
 
 new_window() {
@@ -399,13 +399,14 @@ detect_if_restoring_pane_contents() {
 
 # Unpacks a snapshot. A window or pane number becomes part of a tmux target, where
 # "0;" would start another command, so lines with anything but a number are dropped.
+# tmux-resurrect before 2021-08 had the window flags (":*") where the pane number is.
 load_snapshot() { # session
 	snapshot_extract "$1"
 	RESTORE_LAYOUT_FILE="$(snapshot_layout_file "restore")"
 	[ -f "$RESTORE_LAYOUT_FILE" ] || return
 	local layout="$(LC_ALL=C awk -F'\t' '
 		/^(pane|window)/ && $3 !~ /^[0-9]+$/ { next }
-		/^pane/ && $6 !~ /^[0-9]+$/ { next }
+		/^pane/ && $6 !~ /^([0-9]+|:[-*#!~+MZ]*)$/ { next }
 		/^grouped_session/ && ($4 !~ /^:[0-9]*$/ || $5 !~ /^:[0-9]*$/) { next }
 		{ print }' "$RESTORE_LAYOUT_FILE")"
 	printf '%s\n' "$layout" > "$RESTORE_LAYOUT_FILE"

@@ -227,7 +227,7 @@ dump_grouped_session_line() {
 dump_panes() {
 	local full_command
 	dump_panes_raw "$1" |
-		while IFS=$d read line_type session_name window_number window_active window_flags pane_index pane_title dir pane_active pane_command pane_pid history_size; do
+		while IFS=$d read -r line_type session_name window_number window_active window_flags pane_index pane_title dir pane_active pane_command pane_pid history_size; do
 			# Same as in dump_windows.
 			[ "$line_type" = "pane" ] || continue
 			# not saving panes from grouped sessions
@@ -250,7 +250,7 @@ dump_panes() {
 
 dump_windows() {
 	dump_windows_raw "$1" |
-		while IFS=$d read line_type session_name window_index window_name window_active window_flags window_layout; do
+		while IFS=$d read -r line_type session_name window_index window_name window_active window_flags window_layout; do
 			# If the session closed after save_session checked its name, tmux may
 			# list another one, whose name can contain newlines and forge lines.
 			[ "$line_type" = "window" ] || continue
@@ -268,7 +268,7 @@ dump_windows() {
 dump_pane_contents() {
 	local pane_contents_area="$(get_tmux_option "$pane_contents_area_option" "$default_pane_contents_area")"
 	dump_panes_raw "$1" |
-		while IFS=$d read line_type session_name window_number window_active window_flags pane_index pane_title dir pane_active pane_command pane_pid history_size; do
+		while IFS=$d read -r line_type session_name window_number window_active window_flags pane_index pane_title dir pane_active pane_command pane_pid history_size; do
 			capture_pane_contents "${session_name}:${window_number}.${pane_index}" "$history_size" "$pane_contents_area"
 		done
 }

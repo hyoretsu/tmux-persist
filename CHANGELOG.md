@@ -55,6 +55,12 @@
   or one started right after another was killed, could store the panes of one session
   under the name of another. Each save now works in its own hidden folder, and a
   snapshot appears under its final name only when it is complete.
+- Restores that overlap no longer take each other's pane contents or windows. Each
+  restore now works in its own hidden folder instead of `restore/` in the persist dir.
+- A session whose name continues like a snapshot file of another one, such as
+  `work_20260101T000000.x` next to `work`, no longer has its snapshots erased with those
+  of the other. Old snapshots of sessions whose name starts with a dot are now erased
+  like all others.
 - A snapshot is never overwritten. Saving a session twice within a second now makes two
   snapshots, which can take up to a second longer.
 - The latest snapshot of a session is never erased, however old it is. Before, a

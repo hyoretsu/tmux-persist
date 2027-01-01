@@ -15,7 +15,10 @@ full_command() {
 	# prints as it is. The delimiter, printed between processes, tells them apart.
 	# Without "-d" (BusyBox) a pane is only saved if it runs a single process.
 	local delimiter="|$$-$RANDOM$RANDOM|"
-	{ \pgrep -lf -d "$delimiter" -P "$PANE_PID" 2>/dev/null || \pgrep -lf -P "$PANE_PID"; } |
+	# On Linux "-l" only prints the name of the process.
+	local list="-lf"
+	[ "$(uname)" != "Linux" ] || list="-af"
+	{ \pgrep "$list" -d "$delimiter" -P "$PANE_PID" 2>/dev/null || \pgrep -lf -P "$PANE_PID"; } |
 		LC_ALL=C awk -v delimiter="$delimiter" '
 			NR > 1 { command = ""; exit }
 			{

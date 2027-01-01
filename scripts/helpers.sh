@@ -274,27 +274,6 @@ is_session_unnamed() {
 	[ "$session_name" = "${session_id#\$}" ]
 }
 
-# True when the name of the session that target $1 resolves to contains a newline
-# or a tab. tmux up to 3.1 allows them, and they would read as extra lines and
-# fields in a layout file. Asks tmux instead of trusting $1, which may be only one
-# line of such a name. A name without newlines yields one line here, however many
-# panes and windows the session has; "|" keeps a newline at the end of the name.
-session_name_has_newline_or_tab() {
-	local target="$1" command names
-	[[ "$target" == *[$'\n\t']* ]] && return 0
-	for command in "list-panes -s" "list-windows"; do
-		names="$(tmux $command -t "$target" -F "#{session_id} #{session_name}|" 2>/dev/null)"
-		# Nothing listed, so no name to judge ("." or ":" in a name does this).
-		# A later listing can still find a session: save_session checks twice.
-		[ -n "$names" ] || continue
-		# LC_ALL=C: names may hold invalid UTF-8, which makes BSD sort fail. If it
-		# fails anyway, assume the worst.
-		names="$(printf '%s\n' "$names" | LC_ALL=C sort -u)"
-		[[ -z "$names" || "$names" == *[$'\n\t']* ]] && return 0
-	done
-	return 1
-}
-
 # pane content file helpers
 
 # A snapshot stores a session's layout and (optionally) its pane contents. Two

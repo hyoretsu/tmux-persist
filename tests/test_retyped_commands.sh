@@ -267,8 +267,9 @@ case "\$1" in
 esac
 EOF
 chmod +x "$BIN_DIR/hold" "$BIN_DIR/start"
-# Reading other processes with ps may be forbidden, as in a macOS sandbox.
-ps -ao ppid,args >/dev/null 2>&1 || tmuxp set -g @persist-save-command-strategy pgrep
+# Running ps may be forbidden, as in a macOS sandbox. Not "ps -a": it also fails on
+# Linux when it finds no process.
+ps -p $$ >/dev/null 2>&1 || tmuxp set -g @persist-save-command-strategy pgrep
 tmuxp set -g default-shell "$(command -v bash)"
 : > "$PWNED_LOG"
 for id in bare full newline; do
@@ -279,12 +280,14 @@ for id in bare full newline; do
 	save "$id"
 	{
 		echo "pane pid: $(tmuxp display-message -p -t "$id" '#{pane_pid}'), processes:"
-		ps -ao ppid,pid,tty,args 2>&1 | \grep -F -e "$BIN_DIR/hold" -e PPID -e ps:
+		ps -ao ppid,pid,pgid,stat,args 2>&1 | \grep -e "^ *$(tmuxp display-message -p -t "$id" '#{pane_pid}') " -e PPID -e ps:
 		echo "saved:"
 		tar xzOf "$TEST_PERSIST_DIR/${id}_last" ./layout
 	} > "$BIN_DIR/saved.$id"
+	[ "$id" = full ] && pgrep_saved="$("$PLUGIN_DIR/save_command_strategies/pgrep.sh" "$(tmuxp display-message -p -t full '#{pane_pid}')")"
 	tmuxp kill-session -t "$id"
 done
+assert_eq "$pgrep_saved" "$BIN_DIR/persist-view $BIN_DIR/hold full x;pwned full \$(pwned full)" "pgrep: a running command is saved with its arguments"
 layout="$(tar xzOf "$TEST_PERSIST_DIR/newline_last" ./layout)"
 assert_eq "$(printf '%s\n' "$layout" | \grep -c '^pane')" 1 "an argument with a newline does not forge a pane"
 for id in bare full; do
@@ -298,6 +301,33 @@ for id in bare full; do
 	show_panes_if_failed "$id" "$failed"
 done
 assert_eq "$(cat "$PWNED_LOG")" '' "saved commands: nothing else ran"
+
+# --- sessions with a backslash or a "$" in the name, which tmux may store escaped ---
+mkdir "$TEST_PERSIST_DIR/sessions"
+tmuxp set -g @persist-dir "$TEST_PERSIST_DIR/sessions"
+sessions_state() {
+	tmuxp list-panes -a -F '#{session_name} #{session_group} #{window_zoomed_flag} #{pane_index} #{pane_current_command}' | \grep '^[st][\$]'
+}
+tails_run() { [ "$(sessions_state | \grep -c ' tail$')" = 3 ]; }
+session_ids=()
+for name in 's\b' 's$b'; do
+	id="$(tmuxp new-session -d -P -F '#{session_id}' -s "$name")"
+	session_ids+=("$id")
+	tmuxp split-window -t "$id:"
+	tmuxp send-keys -t "$id:" 'tail -f /dev/null' Enter
+done
+tmuxp resize-pane -Z -t "${session_ids[0]}:"
+session_ids+=("$(tmuxp new-session -d -P -F '#{session_id}' -s 't\b' -t "${session_ids[0]}:")")
+poll_until 10 tails_run
+before="$(sessions_state)"
+save all
+for id in "${session_ids[@]}"; do tmuxp kill-session -t "$id"; done
+restore all
+poll_until 10 tails_run
+assert_eq "$(sessions_state)" "$before" "sessions with a backslash or a dollar sign are the same after a save and restore"
+assert_contains "$before" ' 1 1 tail' "a zoomed pane and its program were saved"
+for id in $(tmuxp list-sessions -F '#{session_id} #{session_name}' | \grep ' [st][\$]' | cut -d' ' -f1); do tmuxp kill-session -t "$id"; done
+tmuxp set -g @persist-dir "$TEST_PERSIST_DIR"
 
 # --- a command with a newline or a tab is left out, not cut short ---
 # Stand-in for pgrep: prints a saved command, then a second process.
@@ -313,7 +343,7 @@ printf '101 '; cat "$BIN_DIR/command"
 [ -e "$BIN_DIR/single" ] || printf '%s102 other x' "\$end"
 echo
 EOF
-printf '#!/bin/sh\necho "   55 tail x y"\necho "   55 other"\n' > "$BIN_DIR/stub/ps"
+printf '#!/bin/sh\necho "  551 other"\necho "   55 tail x y"\necho "   55 other"\n' > "$BIN_DIR/stub/ps"
 chmod +x "$BIN_DIR"/stub/*
 assert_eq "$(PATH="$BIN_DIR/stub:$PATH" "$PLUGIN_DIR/save_command_strategies/ps.sh" 55)" 'tail x y' "ps: only the first process is saved"
 tmuxp set -g @persist-save-command-strategy pgrep
@@ -451,11 +481,12 @@ mkdir "$BIN_DIR/two"
 	printf 'pane\tv2\t0\t:ed\t1\t:*\t1\t:%s\t0\tbash\t:\n' "$BIN_DIR/two"
 	printf 'pane\tv2\t1\t:two\t0\t:-\t0\t:%s\t1\tbash\t:\n' "$BIN_DIR/two"
 	printf 'pane\tv2\t1\t:two\t0\t:-;\t0\t:%s\t1\tbash\t:\n' "$BIN_DIR/two"
+	printf 'pane\tv2\t2\t:three\t0\t: \t0\t:%s\t1\tbash\t:\n' "$BIN_DIR/two" # tmux 1.9: no flags
 	printf 'window\tv2\t0\t1\t:*\tx\nwindow\tv2\t1\t0\t:-\tx\n'
 } > "$TEST_PERSIST_DIR/v2_20200101T000000.txt"
 ln -sf v2_20200101T000000.txt "$TEST_PERSIST_DIR/v2_last"
 restore v2
-assert_eq "$(tmuxp list-panes -s -t v2 -F '#{window_index} #{pane_current_path}' | sed 's, .*/, ,')" "$(words '0 El Gato' '0 two' '1 two')" "an old tmux-resurrect snapshot is restored, without its forged line"
+assert_eq "$(tmuxp list-panes -s -t v2 -F '#{window_index} #{pane_current_path}' | sed 's, .*/, ,')" "$(words '0 El Gato' '0 two' '1 two' '2 two')" "an old tmux-resurrect snapshot is restored, without its forged line"
 tmuxp kill-session -t v2
 
 # --- a forged number is not run as a tmux command (last: it stopped the server) ---

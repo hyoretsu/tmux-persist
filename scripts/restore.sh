@@ -64,7 +64,6 @@ for arg in "$@"; do
 		all) RESTORE_ALL="true" ;;
 		_deferred_focus_restore) RESTORE_DEFERRED_FOCUS="true" ;;
 		_session_id=*)
-			session_name_has_newline_or_tab "${arg#*=}" && exit 0
 			RESTORE_SESSION="$(tmux list-windows -t "${arg#*=}" -F "#{session_name}" 2>/dev/null | head -1)"
 			case "$RESTORE_SESSION" in ""|\$*) exit 0 ;; esac
 			;;
@@ -195,40 +194,38 @@ pane_creation_command() {
 	echo "cat '$file'; exec $shell_command"
 }
 
-TMUX_VERSION="$(tmux -V | tr -dC '[:digit:]')"
-tmux_version_is_at_least() { [ "${TMUX_VERSION:-999}" -ge "$1" ]; }
-
-# Escapes $1 for a tmux argument that is expanded as a format since tmux $2 ("27"
-# is 2.7), so that it arrives as it is and "#(cmd)" does not run cmd. tmux also
+# Escapes $1 for a tmux argument that is expanded as a format, so that it arrives
+# as it is and "#(cmd)" does not run cmd. tmux leaves hashes before a "[" alone, and
 # takes a ";" at the end of any argument as the end of the command.
 escape_argument() {
 	local LC_ALL=C text="$1" escaped="" hashes regex='^([^#]*)(#+)(.*)$'
-	if tmux_version_is_at_least "$2"; then
-		while [[ "$text" =~ $regex ]]; do
-			hashes="${BASH_REMATCH[2]}"
-			text="${BASH_REMATCH[3]}"
-			escaped="$escaped${BASH_REMATCH[1]}$hashes"
-			# Since 3.2, hashes before a "[" are left alone.
-			[[ "$text" == "["* ]] && tmux_version_is_at_least 32 || escaped="$escaped$hashes"
-		done
-	fi
+	while [[ "$text" =~ $regex ]]; do
+		hashes="${BASH_REMATCH[2]}"
+		text="${BASH_REMATCH[3]}"
+		escaped="$escaped${BASH_REMATCH[1]}$hashes"
+		[[ "$text" == "["* ]] || escaped="$escaped$hashes"
+	done
 	text="$escaped$text"
 	[[ "$text" == *\; ]] && text="${text%;}\\;"
 	printf '%s\n' "$text"
 }
 
-# "new-session -s" and "rename-window" take the name literally before 2.7.
-escape_name() { escape_argument "$1" 27; }
-escape_dir() { escape_argument "$1" 0; }
-
-# Sets a window name or pane title with the given command. Some tmux versions put
-# a backslash before some characters when they store it. The saved text already has
-# those then, so remove one level if it did not come back as it was.
+# Sets a session name, window name or pane title with the given command. Some tmux
+# versions put a backslash before some characters when they store it. The saved text
+# already has those then, so remove one level if it did not come back as it was.
 set_text() { # text target format command...
 	local text="$1" target="$2" format="$3"; shift 3
-	"$@" "$(escape_name "$text")"
+	"$@" "$(escape_argument "$text")"
 	[[ "$text" != *\\* ]] || [ "$(tmux display-message -p -t "$target" "$format")" = "$text" ] ||
-		"$@" "$(escape_name "$(printf '%s\n' "$text" | LC_ALL=C sed 's/\\\(.\)/\1/g')")"
+		"$@" "$(escape_argument "$(printf '%s\n' "$text" | LC_ALL=C sed 's/\\\(.\)/\1/g')")"
+}
+
+# Creates a session that ends up with exactly the given name.
+create_session() { # name new-session-argument...
+	local name="$1" id; shift
+	id="$(TMUX="" tmux -S "$(tmux_socket)" new-session -d -P -F "#{session_id}" -s "$(escape_argument "$name")" "$@")"
+	[[ -z "$id" || "$name" != *\\* ]] ||
+		set_text "$name" "$id:" "#{session_name}" tmux rename-session -t "$id" --
 }
 
 new_window() {
@@ -240,9 +237,9 @@ new_window() {
 	dir="${dir/#\~/$HOME}"
 	if is_restoring_pane_contents && pane_contents_file_exists "$pane_id"; then
 		local pane_creation_command="$(pane_creation_command "$session_name" "$window_number" "$pane_index")"
-		tmux new-window -d -t "${session_name}:${window_number}" -c "$(escape_dir "$dir")" "$pane_creation_command"
+		tmux new-window -d -t "${session_name}:${window_number}" -c "$(escape_argument "$dir")" "$pane_creation_command"
 	else
-		tmux new-window -d -t "${session_name}:${window_number}" -c "$(escape_dir "$dir")"
+		tmux new-window -d -t "${session_name}:${window_number}" -c "$(escape_argument "$dir")"
 	fi
 }
 
@@ -254,9 +251,9 @@ new_session() {
 	local pane_id="${session_name}:${window_number}.${pane_index}"
 	if is_restoring_pane_contents && pane_contents_file_exists "$pane_id"; then
 		local pane_creation_command="$(pane_creation_command "$session_name" "$window_number" "$pane_index")"
-		TMUX="" tmux -S "$(tmux_socket)" new-session -d -s "$(escape_name "$session_name")" -c "$(escape_dir "$dir")" "$pane_creation_command"
+		create_session "$session_name" -c "$(escape_argument "$dir")" "$pane_creation_command"
 	else
-		TMUX="" tmux -S "$(tmux_socket)" new-session -d -s "$(escape_name "$session_name")" -c "$(escape_dir "$dir")"
+		create_session "$session_name" -c "$(escape_argument "$dir")"
 	fi
 	# change first window number if necessary
 	local created_window_num="$(first_window_num)"
@@ -273,9 +270,9 @@ new_pane() {
 	local pane_id="${session_name}:${window_number}.${pane_index}"
 	if is_restoring_pane_contents && pane_contents_file_exists "$pane_id"; then
 		local pane_creation_command="$(pane_creation_command "$session_name" "$window_number" "$pane_index")"
-		tmux split-window -t "${session_name}:${window_number}" -c "$(escape_dir "$dir")" "$pane_creation_command"
+		tmux split-window -t "${session_name}:${window_number}" -c "$(escape_argument "$dir")" "$pane_creation_command"
 	else
-		tmux split-window -t "${session_name}:${window_number}" -c "$(escape_dir "$dir")"
+		tmux split-window -t "${session_name}:${window_number}" -c "$(escape_argument "$dir")"
 	fi
 	# minimize window so more panes can fit
 	tmux resize-pane -t "${session_name}:${window_number}" -U "999"
@@ -338,8 +335,8 @@ restore_grouped_session() {
 	# `read` below - see restore_pane for why a `read`-based emptiness check
 	# on a tab-delimited field doesn't actually work.
 	echo "$grouped_session" | awk -F'\t' '$2 != ""' |
-	while IFS=$d read line_type grouped_session original_session alternate_window active_window; do
-		TMUX="" tmux -S "$(tmux_socket)" new-session -d -s "$(escape_name "$grouped_session")" -t "$original_session"
+	while IFS=$d read -r line_type grouped_session original_session alternate_window active_window; do
+		create_session "$grouped_session" -t "$original_session"
 	done
 }
 
@@ -352,7 +349,7 @@ restore_active_and_alternate_windows_for_grouped_sessions() {
 	# steer a real client's focus somewhere unrelated instead of just
 	# failing loudly.
 	echo "$grouped_session" | awk -F'\t' '$2 != ""' |
-	while IFS=$d read line_type grouped_session original_session alternate_window_index active_window_index; do
+	while IFS=$d read -r line_type grouped_session original_session alternate_window_index active_window_index; do
 		alternate_window_index="$(remove_first_char "$alternate_window_index")"
 		active_window_index="$(remove_first_char "$active_window_index")"
 		if [ -n "$alternate_window_index" ]; then
@@ -400,13 +397,14 @@ detect_if_restoring_pane_contents() {
 # Unpacks a snapshot. A window or pane number becomes part of a tmux target, where
 # "0;" would start another command, so lines with anything but a number are dropped.
 # tmux-resurrect before 2021-08 had the window flags (":*") where the pane number is.
+# tmux 1.9 wrote a space for a window without flags.
 load_snapshot() { # session
 	snapshot_extract "$1"
 	RESTORE_LAYOUT_FILE="$(snapshot_layout_file "restore")"
 	[ -f "$RESTORE_LAYOUT_FILE" ] || return
 	local layout="$(LC_ALL=C awk -F'\t' '
 		/^(pane|window)/ && $3 !~ /^[0-9]+$/ { next }
-		/^pane/ && $6 !~ /^([0-9]+|:[-*#!~+MZ]*)$/ { next }
+		/^pane/ && $6 !~ /^([0-9]+|:[-*#!~+MZ ]*)$/ { next }
 		/^grouped_session/ && ($4 !~ /^:[0-9]*$/ || $5 !~ /^:[0-9]*$/) { next }
 		{ print }' "$RESTORE_LAYOUT_FILE")"
 	printf '%s\n' "$layout" > "$RESTORE_LAYOUT_FILE"
@@ -462,7 +460,7 @@ restore_all_pane_processes() {
 
 restore_active_pane_for_each_window() {
 	awk 'BEGIN { FS="\t"; OFS="\t" } /^pane/ && $2 != "" && $9 == 1 { print $2, $3, $6; }' "$RESTORE_LAYOUT_FILE" |
-		while IFS=$d read session_name window_number active_pane; do
+		while IFS=$d read -r session_name window_number active_pane; do
 			tmux switch-client -t "${session_name}:${window_number}"
 			tmux select-pane -t "$active_pane"
 		done
@@ -470,7 +468,7 @@ restore_active_pane_for_each_window() {
 
 restore_zoomed_windows() {
 	awk 'BEGIN { FS="\t"; OFS="\t" } /^pane/ && $2 != "" && $5 ~ /Z/ && $9 == 1 { print $2, $3; }' "$RESTORE_LAYOUT_FILE" |
-		while IFS=$d read session_name window_number; do
+		while IFS=$d read -r session_name window_number; do
 			tmux resize-pane -t "${session_name}:${window_number}" -Z
 		done
 }
@@ -479,7 +477,7 @@ restore_zoomed_windows() {
 # attached client needed). Restoring which window is active/alternate in it
 # is a separate step; see restore_active_and_alternate_windows_for_all_grouped_sessions.
 restore_grouped_sessions() {
-	while read line; do
+	while read -r line; do
 		if is_line_type "grouped_session" "$line"; then
 			restore_grouped_session "$line"
 		fi
@@ -487,7 +485,7 @@ restore_grouped_sessions() {
 }
 
 restore_active_and_alternate_windows_for_all_grouped_sessions() {
-	while read line; do
+	while read -r line; do
 		if is_line_type "grouped_session" "$line"; then
 			restore_active_and_alternate_windows_for_grouped_sessions "$line"
 		fi
@@ -497,7 +495,7 @@ restore_active_and_alternate_windows_for_all_grouped_sessions() {
 restore_active_and_alternate_windows() {
 	awk 'BEGIN { FS="\t"; OFS="\t" } /^window/ && $2 != "" && $6 ~ /[*-]/ { print $2, $5, $3; }' "$RESTORE_LAYOUT_FILE" |
 		sort -u |
-		while IFS=$d read session_name active_window window_number; do
+		while IFS=$d read -r session_name active_window window_number; do
 			tmux switch-client -t "${session_name}:${window_number}"
 		done
 }

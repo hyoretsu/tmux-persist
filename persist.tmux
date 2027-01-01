@@ -54,9 +54,9 @@ set_save_on_exit_hooks() {
 		# to target, so "all" is the only reliable choice here.
 		local save_command="run-shell \"$CURRENT_DIR/scripts/save.sh quiet all\""
 		# Replace (not append) so re-sourcing the config does not stack duplicate
-		# hooks. '2>/dev/null' keeps older tmux versions (without these hooks) quiet.
+		# hooks.
 		for hook in client-detached session-closed; do
-			tmux set-hook -g "$hook" "$save_command" 2>/dev/null
+			tmux set-hook -g "$hook" "$save_command"
 		done
 	else
 		# Disabled: remove our hooks so toggling off actually takes effect.

@@ -24,9 +24,11 @@
   restored. See [how a saved command is typed](docs/restoring_programs.md#typed).
 - Security: `#(cmd)` in the name of a directory, window or program, or in a pane
   title, could run on restore, and so could a tmux command in a damaged snapshot.
-- Window names, pane titles and directories with a `#`, a backslash, a `;` at the
+- Session names, window names, pane titles and directories with a `#`, a backslash, a `;` at the
   end or a `-` at the start are now restored exactly. Before, the name changed or
   the pane opened in your home directory.
+- The `pgrep` save strategy saves the arguments of a command on Linux too. Before,
+  only its name was saved.
 - An inline strategy can have text after `*`, as in `"ssh->autossh * && date"`.
   Before, the `*` was replaced by file names.
 

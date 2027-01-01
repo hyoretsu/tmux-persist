@@ -194,13 +194,15 @@ get_alternate_window_index() {
 		awk '$1 ~ /-/ { print $2; }'
 }
 
+# The original of a group is its oldest session, the one with the lowest id. Ids are
+# compared as numbers: "$10" is newer than "$9".
 dump_grouped_sessions() {
 	local current_session_group=""
 	local original_session
 	tmux list-sessions -F "$(grouped_sessions_format)" |
 		grep "^1" |
 		cut -c 3- |
-		sort |
+		LC_ALL=C sort -t "$d" -k 1,1 -k 2.2,2n |
 		while IFS=$d read -r session_group session_id session_name; do
 			if [ "$session_group" != "$current_session_group" ]; then
 				# this session is the original/first session in the group

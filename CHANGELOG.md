@@ -27,6 +27,8 @@
 - Session names, window names, pane titles and directories with a `#`, a backslash, a `;` at the
   end or a `-` at the start are now restored exactly. Before, the name changed or
   the pane opened in your home directory.
+- Grouped sessions are saved with the oldest one as the original, also when their
+  tmux ids have a different number of digits. Before, panes could be lost.
 - The `pgrep` save strategy saves the arguments of a command on Linux too. Before,
   only its name was saved.
 - An inline strategy can have text after `*`, as in `"ssh->autossh * && date"`.

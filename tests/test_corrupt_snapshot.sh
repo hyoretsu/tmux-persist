@@ -40,7 +40,8 @@ make_session gd GD_MARK
 save gd
 good_target="$(readlink "$TEST_PERSIST_DIR/gd_last")"
 # Simulate a failed save: empty staging layout, then create a snapshot.
-hp 'ensure() { mkdir -p "$(persist_dir)/save"; }; ensure; : > "$(persist_dir)/save/layout"; snapshot_create gd; echo done' >/dev/null
+staged="$(hp 'source "$CURRENT_DIR/state_helpers.sh"; staging_create save || exit; : > "$PERSIST_STAGING/layout"; [ -e "$PERSIST_STAGING/layout" ] && echo staged; snapshot_create gd')"
+assert_eq "$(echo "$staged" | grep -x staged)" "staged" "an empty layout is staged"
 assert_eq "$(readlink "$TEST_PERSIST_DIR/gd_last")" "$good_target" \
 	"last still points at the good snapshot after an empty save"
 
@@ -60,10 +61,12 @@ save leaky
 # of a newly-leaked one (same pattern as test_skip_unchanged.sh).
 sleep 1.2
 before_count="$(find "$TEST_PERSIST_DIR" -name '*_pane_contents.tgz' | wc -l | tr -d ' ')"
-hp 'ensure() { mkdir -p "$(persist_dir)/save/pane_contents"; }; ensure; \
-	: > "$(persist_dir)/save/layout"; \
-	echo dummy > "$(persist_dir)/save/pane_contents/x"; \
-	snapshot_create leaky; echo done' >/dev/null
+staged="$(hp 'source "$CURRENT_DIR/state_helpers.sh"; staging_create save || exit; \
+	mkdir "$PERSIST_STAGING/pane_contents"; : > "$PERSIST_STAGING/layout"; \
+	echo dummy > "$PERSIST_STAGING/pane_contents/x"; \
+	[ -e "$PERSIST_STAGING/layout" ] && echo staged; \
+	snapshot_create leaky')"
+assert_eq "$(echo "$staged" | grep -x staged)" "staged" "pane contents without a layout are staged"
 after_count="$(find "$TEST_PERSIST_DIR" -name '*_pane_contents.tgz' | wc -l | tr -d ' ')"
 assert_eq "$after_count" "$before_count" \
 	"a failed save does not leak an orphaned pane-contents companion archive"

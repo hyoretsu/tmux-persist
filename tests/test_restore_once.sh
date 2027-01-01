@@ -240,9 +240,11 @@ start_again() { # label
 	end_case "$1, afterwards"
 }
 
-# The server ends right before a restore creates a session.
+# The server ends right before a restore creates a session. Only a server that the restore
+# starts itself would read the settings in this home: the others get "-f /dev/null".
 server_ends_before_creation() {
 	local label="the server ends before a session is created" next
+	printf 'run-shell "echo read >> %s"\n' "'$WORK/settings'" > "$HOME/.tmux.conf"
 	for next in "" ", and another one is started"; do
 		three_pane_snapshot late saved
 		si_hold creating late before 'tmux *new-session*'
@@ -256,8 +258,11 @@ server_ends_before_creation() {
 		finish_run late
 		assert_eq "$(session_names)" "${next:+_bootstrap }" "$label$next: no session is left behind"
 		assert_eq "$(cat "$WORK/starts")" "" "$label$next: no program is started"
+		assert_eq "$(cat "$WORK/settings" 2>/dev/null)" "" "$label$next: the restore starts no server, which would read the user's settings"
+		rm -f "$WORK/settings"
 		start_again "$label$next"
 	done
+	rm "$HOME/.tmux.conf"
 }
 
 restore_setup

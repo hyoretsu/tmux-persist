@@ -235,6 +235,111 @@ for tool in awk cat cut grep head sed tail tr; do rm -f "$BIN_DIR/$tool"; done
 rm -f "$BIN_DIR/reader" "$BIN_DIR/readers"
 tmuxp kill-session -t reads
 
+# --- the disk is full: neither the text of a pane nor a note about that can be stored ---
+# There is space again before the snapshot is made, so nothing else fails. The save keeps
+# its notes in the file "failed_calls" of its work folder.
+\grep -q failed_calls "$PLUGIN_DIR/scripts/save.sh" && _ok "full disk: the notes are where these rows expect them" ||
+	_ko "full disk: the notes have another place, and the rows for \"open\" test nothing"
+# For "write", every echo and printf of the save really gets a write error while the file
+# "full" exists, if it writes to a file. Opening and creating files still works.
+cat > "$BIN_DIR/env" <<ENV
+[ "\${0##*/}" = save.sh ] || return 0
+full() {
+	[ -e "$BIN_DIR/full" ] || { builtin "\$@"; return; }
+	( trap '' XFSZ; ulimit -f 0; builtin "\$@" ) 2>/dev/null && return
+	: > "$BIN_DIR/hit"
+	return 1
+}
+echo() { full echo "\$@"; }
+printf() { full printf "\$@"; }
+ENV
+# $how: open or write, $times: once or always, $then: closes, if in the same attempt there
+# is space again and a later pane closes, so that its call fails as well.
+cat > "$BIN_DIR/disk" <<ACTION
+again() { builtin printf %s "\$pattern" > "$BIN_DIR/armed"; }
+. "$BIN_DIR/mode"
+space() {
+	/bin/rm -f "$BIN_DIR/full"
+	for folder in "$TEST_PERSIST_DIR"/.save.*/; do
+		[ ! -L "\$folder/failed_calls" ] || /bin/rm -f "\$folder/failed_calls"
+		[ ! -e "\$folder/failed_calls" ] || /bin/chmod 600 "\$folder/failed_calls"
+	done
+}
+case "\$call" in
+	capture-pane*"-t \$first")
+		[ "\$times" = once ] || again
+		[ "\$times" != once ] || { pattern="\$after"; again; }
+		echo attempt >> "$BIN_DIR/attempts"
+		if [ "\$how" = write ]; then
+			: > "$BIN_DIR/full"
+		else
+			# It can't be opened, whether it is there or not, but it can be deleted.
+			for folder in "$TEST_PERSIST_DIR"/.save.*/; do
+				if [ -e "\$folder/failed_calls" ]; then
+					/bin/chmod 000 "\$folder/failed_calls"
+				else
+					/bin/ln -s "$BIN_DIR/missing/file" "\$folder/failed_calls"
+				fi
+			done
+		fi
+		echo "No space left on device" >&2
+		exit 1 ;;
+	capture-pane*)
+		again
+		last="\$(tmux list-panes -s -t full: -F '#{pane_id}' | /usr/bin/tail -1)"
+		if [ "\$then" = closes ] && [[ "\$call" == *"-t \$last" ]]; then
+			space
+			tmux kill-pane -t "\$last"
+		fi ;;
+	*)
+		[ "\$times" = once ] || again
+		space ;;
+esac
+ACTION
+tmuxp new-session -d -s full -x 100 -y 50
+for i in 1 2 3 4 5; do tmuxp split-window -d -t full:; tmuxp select-layout -t full: tiled > /dev/null; done
+first="$(pane_id full:0.0)"
+live_list="list-panes -s -t $(target full) -F #{pane_id}*#{session_id}*"
+any_call="@(capture-pane -epJ *|$live_list)"
+save_on_full_disk() { # how times [closes]
+	round=$((round + 1))
+	save full   # complete, or a second incomplete one would change nothing
+	show full:0.0 "FULL_$round"
+	before="$(state)"
+	next_second
+	printf 'how=%s times=%s then=%s first=%q after=%q\n' "$1" "$2" "${3:-nothing}" "$first" "$live_list" > "$BIN_DIR/mode"
+	rm -f "$BIN_DIR/hit" "$BIN_DIR/attempts"
+	: > "$BIN_DIR/calls"
+	local pattern="$any_call"
+	[ -n "$3" ] || pattern="@(capture-pane -epJ * -t $first|$live_list)"
+	[ "$2" = always ] || pattern="capture-pane -epJ * -t $first"
+	arm "$pattern" ". '$BIN_DIR/disk'"
+	tmuxp run-shell "BASH_ENV='$BIN_DIR/env' '$PLUGIN_DIR/scripts/save.sh' full > '$BIN_DIR/said' 2>&1"
+	rm -f "$BIN_DIR/armed" "$BIN_DIR/full"
+	said="$(\grep -oE 'environment saved|not saved' "$BIN_DIR/calls" | sort -u | tr '\n' ' ')"
+	rm -f "$BIN_DIR/calls"
+	attempts="$(\grep -c attempt "$BIN_DIR/attempts" 2>/dev/null)"
+}
+for how in open write; do
+	[ "$how" = open ] && label="full disk, the notes can't be opened" || label="full disk, the notes can't be written"
+	save_on_full_disk "$how" once
+	assert_eq "$attempts" 1 "$label, once: failed as planned"
+	[ "$how" = open ] || assert_file "$BIN_DIR/hit" "$label, once: a write failed as planned"
+	assert_contains "$(contents full 0.0)" "FULL_$round" "$label, once: saved with its contents"
+	assert_eq "$said" "environment saved " "$label, once: the save says so"
+	save_on_full_disk "$how" always
+	assert_unchanged "$before" "$label, always: nothing in the persist dir changed"
+	assert_eq "$said" "not saved " "$label, always: the save says so"
+done
+# The note about the pane that closes is no failure, and must not hide the one before it.
+panes="$(tmuxp list-panes -s -t full: | wc -l)"
+save_on_full_disk write always closes
+assert_eq "$((panes - $(tmuxp list-panes -s -t full: | wc -l)))" "$attempts" "full disk, then a pane closes: one in each attempt"
+assert_unchanged "$before" "full disk, then a pane closes, always: nothing in the persist dir changed"
+assert_eq "$said" "not saved " "full disk, then a pane closes, always: the save says so"
+rm -f "$BIN_DIR/env" "$BIN_DIR/disk" "$BIN_DIR/mode" "$BIN_DIR/said" "$BIN_DIR/hit" "$BIN_DIR/attempts"
+tmuxp kill-session -t full
+
 before="$(state)"
 next_second
 show work: GROUPS

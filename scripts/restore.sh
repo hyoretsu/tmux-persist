@@ -477,11 +477,12 @@ split_pane() { # pane split-window argument...
 
 # Prints the prepared lines of the saved panes that are not there.
 missing_panes() {
-	local type window index rest pane live
+	local type window index rest pane live list
 	live="$d$(tmux list-panes -s -t "$TARGET" -F "#{pane_id}" 2>/dev/null | tr '\n' "$d")"
 	while IFS="$f" read -r type window index rest; do
-		pane_at "$window.$index" "$EXISTING_PANES" >/dev/null && continue
-		pane="$(pane_at "$window.$index" "$CREATED_PANES")" && [[ "$live" == *"$d$pane$d"* ]] && continue
+		for list in "$EXISTING_PANES" "$CREATED_PANES"; do
+			pane="$(pane_at "$window.$index" "$list")" && [[ "$live" == *"$d$pane$d"* ]] && continue 2
+		done
 		printf '%s\n' "$type$f$window$f$index$f$rest"
 	done < <(layout_lines pane)
 }

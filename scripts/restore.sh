@@ -339,9 +339,9 @@ replace_old_pane() {
 	if may_replace_old_pane; then
 		restored="#{==:#{session_id}: #{pane_id} #{?pane_dead,1,0},$TARGET $NEW_PANE 0}"
 		unchanged="#{&&:#{==:#{pane_id},$pane},#{==:#{pane_current_command},$OLD_PANE_SHELL}}"
-		if [ "$(on_server if-shell -F -t "$NEW_PANE" "$restored" "$(tmux_command if-shell -F -t "$pane" "$unchanged" \
+		if call_printed killed "$(on_server if-shell -F -t "$NEW_PANE" "$restored" "$(tmux_command if-shell -F -t "$pane" "$unchanged" \
 			"$(tmux_command set-option -t "$TARGET" renumber-windows off "$THEN" kill-pane -t "$pane" \
-				"$THEN" set-option "${undo[@]}" "$THEN" display-message -p killed)")" 2>/dev/null)" = "killed" ]; then
+				"$THEN" set-option "${undo[@]}" "$THEN" display-message -p "persist-killed-$$")")" 2>/dev/null)"; then
 			REPLACED="true"
 			OWN_WINDOWS+="$EXISTING"
 		fi
@@ -408,14 +408,14 @@ set_text() { # text target format command...
 # pane gets the mark, and what it had: a hook of the user can run before them and move panes.
 MARK=()
 mark_commands() { # target
-	MARK=("$THEN" display-message -p -t "$1" "#{pane_id} #{@persist-pane}"
+	MARK=("$THEN" display-message -p -t "$1" "persist-mark-$$ #{pane_id} #{@persist-pane}"
 		"$THEN" set-option -p -t "$1" @persist-pane restored)
 }
 
 # Moves the mark to $NEW_PANE if another pane got it.
 correct_mark() { # what the call printed
 	local marked before
-	{ read -r _; read -r marked before; } <<< "$1"
+	read -r _ marked before <<< "$(\grep "^persist-mark-$$ " <<< "$1")"
 	[ "$marked" != "$NEW_PANE" ] || return
 	on_server set-option -p -t "$NEW_PANE" @persist-pane restored
 	[ -z "$marked" ] || [ -n "$before" ] || on_server set-option -p -u -t "$marked" @persist-pane

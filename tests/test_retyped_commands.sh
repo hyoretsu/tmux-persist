@@ -62,9 +62,17 @@ typed() ( # command [@persist-processes] [dir]
 		esac
 	}
 	tmux() {
+		[ "$1" = -u ] && shift
 		[ "$1" = send-keys ] || return
-		shift 3
-		[ "$1" = -l ] && shift 2
+		shift
+		while :; do
+			case "$1" in
+				-t) shift 2 ;;
+				-l) shift ;;
+				--) shift; break ;;
+				*) break ;;
+			esac
+		done
 		[ "$1" = C-m ] || printf '%s\n' "$1"
 	}
 	source "$CURRENT_DIR/process_restore_helpers.sh"
@@ -400,7 +408,7 @@ tmuxp kill-session -t old
 cat > "$BIN_DIR/stub/tmux" <<EOF
 #!/bin/sh
 case " \$* " in
-	*" new-session "*|*" new-window "*|*" split-window "*|*" -T "*|*" rename-window "*|*" show-option -gqv @persist-strategy-"*)
+	*" new-session "*|*" new-window "*|*" split-window "*|*" -T "*|*" rename-window "*|*" rename-session "*|*" show-option -gqv @persist-strategy-"*)
 		exec "$(command -v tmux)" "\$@" \\; run-shell "sleep 0.2" ;;
 	*) exec "$(command -v tmux)" "\$@" ;;
 esac

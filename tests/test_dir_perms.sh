@@ -80,6 +80,9 @@ pane_umask() {
 poll_until 10 pane_umask && _ok "restored pane has the user's umask" ||
 	_ko "restored pane has the user's umask"
 
+# A restore pauses the automatic saves of its session for a minute.
+tmuxp set -t sec: @persist-session "done"
+
 # Snapshots written by an older version are unchanged, so not rewritten.
 chmod 0644 "$WORK/shared/sep_"*
 save sep

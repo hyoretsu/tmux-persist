@@ -30,6 +30,7 @@ f=$'\037'
 #   _session_id=<id> - internal, not user-facing: restore the live session with
 #              this tmux id, whatever its name (it may be "all" or "quiet").
 #              Does nothing if that session is already gone, or if it has a state.
+#   _server_pid=<pid> - internal, not user-facing: do nothing on any other server.
 #   _hook      - internal, not user-facing: the call comes from the plugin's own
 #              session-created hook.
 # Each session is saved separately (files named "<session>_*"), so restore only
@@ -55,6 +56,7 @@ while [ "$#" -gt 0 ]; do
 			RESTORE_SESSION="$(session_name_by_id "$RESTORE_SESSION_ID")" || exit 0
 			RESTORE_AUTOMATIC="true"
 			;;
+		_server_pid=*) [ "$SERVER_PID" = "${1#*=}" ] || exit 0 ;;
 		_hook) RESTORE_ORIGIN="hook" ;;
 		--) NAME_REQUIRED="true"; RESTORE_SESSION="$2"; RESTORE_SESSION_ID=""; shift ;;
 		*) RESTORE_SESSION="$1"; RESTORE_SESSION_ID="" ;;

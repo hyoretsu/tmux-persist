@@ -95,13 +95,19 @@ set_auto_restore_hook() {
 # that nothing is pending. A session created after the list was made has its own hook.
 restore_existing_sessions_once() {
 	[ "$LOOK_AT_EXISTING" = "true" ] || return
-	local sessions now id created
+	local sessions now id created state
 	SERVER_PID="$(tmux display-message -p "#{pid}" 2>/dev/null)"   # see state_helpers.sh
 	sessions="$(tmux list-sessions -F "#{session_id} #{session_created}" 2>/dev/null)"
 	now="$(date +%s)"
 	while read -r id created; do
-		[ -n "$id" ] && [ $((now - created)) -lt 60 ] && [ -z "$(session_state "$id:")" ] || continue
-		"$CURRENT_DIR/scripts/restore.sh" "_session_id=$id" quiet < /dev/null
+		[ -n "$id" ] && [ $((now - created)) -lt 60 ] || continue
+		if ! state="$(session_state "$id:")"; then
+			# Only the session is gone, or the server.
+			[ "$(tmux display-message -p "#{pid}" 2>/dev/null)" = "$SERVER_PID" ] || return
+			continue
+		fi
+		[ -n "$state" ] ||
+			"$CURRENT_DIR/scripts/restore.sh" "_server_pid=$SERVER_PID" "_session_id=$id" quiet < /dev/null
 	done <<< "$sessions"
 	while read -r id created; do
 		[ -z "$id" ] || session_state_set "$id:" "" "done"

@@ -29,12 +29,13 @@ new_plain() { new_own caf_ 02; plain="$id"; wait_for_own "$plain" 02; }
 new_plain
 
 # The log of the stand-in for tmux. Without -u, a letter can still come out right by
-# luck, so the calls themselves are checked. Exempt is what the spinner shows.
+# luck, so the calls themselves are checked. Exempt are the spinner's messages, the empty
+# one at its end included.
 assert_all_calls_utf8() { # label
 	assert_eq "$(\grep '^refused' "$WT_LOG")" "" "$1: no call of tmux was refused"
 	# more than the one that without_tmux makes itself
 	[ "$(\grep -c '^call' "$WT_LOG")" -gt 1 ] && _ok "$1: calls of tmux were logged" || _ko "$1: calls of tmux were logged"
-	assert_eq "$(\grep '^call --' "$WT_LOG" | \grep -v '^call -- display-message .*Saving\.\.\.' |
+	assert_eq "$(\grep '^call --' "$WT_LOG" | \grep -vE "^call -- display-message (.*Saving\.\.\.|'' \$)" |
 		cut -d ' ' -f 3 | sort | uniq -c | tr -s ' \n' ' ')" "" "$1: every call of tmux has -u"
 	: > "$WT_LOG"
 }
@@ -72,7 +73,9 @@ assert_eq "$(fields pane 2,3,6)" "café	0	0" "save all, café: its own pane"
 assert_eq "$(fields window 2,3,4,8)" "café	0	:wé	off" "save all, café: its own window"
 folder="$(fields pane 8)"
 assert_eq "${folder##*/}" "dé" "save all, café: its folder"
-assert_eq "$(ls "$SNAPSHOT/pane_contents" 2>/dev/null)" "pane-café:0.0" "save all, café: one file of contents"
+# by name, not from the listing: tar on macOS writes "é" as "e" and an accent
+assert_eq "$(ls "$SNAPSHOT/pane_contents" 2>/dev/null | wc -l | tr -d ' ')" "1" "save all, café: one file of contents"
+assert_file "$SNAPSHOT/pane_contents/pane-café:0.0" "save all, café: with the name of its pane"
 assert_eq "$(markers)" "OWN_01 é " "save all, café: its own text"
 unpack_last gé
 assert_eq "$(cat "$SNAPSHOT/layout" 2>/dev/null)" "grouped_session	gé	café	:	:0" "save all, gé: its group"
@@ -109,17 +112,33 @@ TEST_PERSIST_DIR="$WT_DIR/persist"
 tmuxp set -g @persist-dir "$TEST_PERSIST_DIR"
 tmuxp kill-session -t "$plain:"
 
-# --- the argument of a restore ---
+# --- the argument of a restore, and without one the session of the client ---
 run_script save.sh quiet café
 assert_file "$TEST_PERSIST_DIR/café_last" "restore café: has a snapshot"
-tmuxp kill-session -t "$cafe:"
-cafe="$(tmuxp new-session -d -P -F '#{session_id}' -s café cat)"
 REPORT="$RUN_DIR/report"
 tmuxp set -g @persist-hook-pre-restore-all \
 	"printf '%s,%s,%s\\n' \"\$RESTORE_SESSION\" \"\$RESTORE_SESSION_ID\" \"\$RESTORE_ORIGIN\" >> '$REPORT'"
-without_tmux "$PLUGIN_DIR/scripts/restore.sh" quiet café
-assert_eq "$(cat "$REPORT" 2>/dev/null)" "café,$cafe," "restore café: the session and its id"
+check_restore() { # label client-session|none args...
+	tmuxp kill-session -t "$cafe:"
+	cafe="$(tmuxp new-session -d -P -F '#{session_id}' -s café cat)"
+	[ "$2" = none ] || attach_control_client "$cafe:"
+	: > "$WT_LOG"; rm -f "$REPORT"
+	without_tmux "$PLUGIN_DIR/scripts/restore.sh" "${@:3}"
+	assert_eq "$(cat "$REPORT" 2>/dev/null)" "café,$cafe," "$1: the session and its id"
+	assert_all_calls_utf8 "$1"
+	[ "$2" = none ] || detach_clients
+}
+check_restore "restore café" none quiet café
+check_restore "restore without a name" café quiet
+tmuxp set -g @persist-hook-pre-restore-all ""
 tmuxp kill-session -t "$cafe:"
+
+# --- loading the plugin. Each of its calls needs -u, those made while helpers.sh is
+# loaded included ---
+tmuxp set -g @persist-auto-restore off
+without_tmux "$PLUGIN_DIR/persist.tmux"
+assert_eq "$(tmuxp show-option -gqv @persist-save-script-path)" "$PLUGIN_DIR/scripts/save.sh" "persist.tmux: was loaded"
+assert_all_calls_utf8 "persist.tmux"
 
 # --- the program that runs in a pane, as "ps" prints it. In the C locale, ps on macOS
 # prints "é" as "M-CM-)" ---
@@ -135,6 +154,7 @@ mkdir "$RUN_DIR/ps"
 {
 	printf '#!/bin/bash\n[ -z "$SI_ACTIVE" ] || { echo recursion >> %q; exit 97; }\nexport SI_ACTIVE=1\n' "$RUN_DIR/ps.log"
 	printf 'charmap="$(/usr/bin/locale charmap)"\necho "$charmap" >> %q\n' "$RUN_DIR/ps.log"
+	printf 'echo "${LC_ALL-not set}" >> %q\n' "$RUN_DIR/ps.lc_all"
 	printf 'command=%q\n' "$program"
 	printf '[ "$charmap" = UTF-8 ] || command="${command//é/M-CM-)}"\n'
 	printf 'echo "%s $command"\n' "$(tmuxp display-message -p -t "$prog:" '#{pane_pid}')"
@@ -161,6 +181,42 @@ save_program() { # label folder-with-ps
 }
 save_program "stand-in for ps" "$RUN_DIR/ps"
 assert_eq "$(sort -u "$RUN_DIR/ps.log" 2>/dev/null)" "UTF-8" "stand-in for ps: ran in a UTF-8 locale"
+
+# A stand-in for locale with a list of its own, because spellings differ: Linux has
+# "C.utf8", macOS "C.UTF-8".
+mkdir "$RUN_DIR/locale"
+{
+	printf '#!/bin/bash\n[ -z "$SI_ACTIVE" ] || { echo recursion >> %q; exit 97; }\nexport SI_ACTIVE=1\n' "$RUN_DIR/ps.log"
+	printf '[ "$*" != -a ] || exec /bin/cat %q\n' "$RUN_DIR/locales"
+	printf 'exec /usr/bin/locale "$@"\n'
+} > "$RUN_DIR/locale/locale"
+chmod +x "$RUN_DIR/locale/locale"
+strategy_locale() { # shell-code-that-sets-the-locale; prints the LC_ALL that ps got
+	rm -f "$RUN_DIR/ps.lc_all"
+	printf -v RUN_SETUP '%s; export PATH=%q:%q:$PATH' "$1" "$RUN_DIR/ps" "$RUN_DIR/locale"
+	empty_persist_dir
+	run_script save.sh quiet prog
+	RUN_SETUP=""
+	sort -u "$RUN_DIR/ps.lc_all" 2>/dev/null
+}
+check_spelling() { # wanted listed-locales...
+	local wanted="$1"; shift
+	printf '%s\n' C "$@" POSIX > "$RUN_DIR/locales"
+	# Linux takes any spelling, so the one that is passed on may differ from the list.
+	assert_eq "$(strategy_locale 'export LC_ALL=C' | tr -d - | tr '[:upper:]' '[:lower:]')" "$wanted" "ps, with $* installed: its locale"
+}
+check_spelling c.utf8 C.utf8 en_US.utf8
+check_spelling c.utf8 C.UTF-8 en_US.UTF-8
+check_spelling c.utf8 en_US.UTF-8 C.UTF-8
+check_spelling en_us.utf8 de_DE.utf8 en_US.utf8
+check_spelling en_us.utf8 de_DE.UTF-8 en_US.UTF-8
+for utf8 in C.UTF-8 en_US.UTF-8; do
+	[ "$(LC_ALL=$utf8 locale charmap 2>/dev/null)" != UTF-8 ] || break
+done
+assert_eq "$(LC_ALL=$utf8 locale charmap)" "UTF-8" "a UTF-8 locale is installed"
+assert_eq "$(strategy_locale "unset LC_ALL LC_CTYPE; export LANG=$utf8")" "not set" "ps in a UTF-8 locale: gets no other one"
+assert_not_contains "$(cat "$RUN_DIR/ps.log")" "recursion" "stand-ins for ps and locale: were not nested"
+
 if [ -n "$CI" ] || ps -o pid= -p $$ > /dev/null 2>&1; then
 	save_program "real ps" ""
 else

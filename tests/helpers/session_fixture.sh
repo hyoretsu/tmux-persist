@@ -13,8 +13,9 @@ run_script() { # script [args...]
 		printf '%q ' "$PLUGIN_DIR/scripts/$1" "${@:2}"
 		printf '>%q 2>&1\necho $? >%q\n' "$RUN_DIR/output" "$RUN_DIR/status"
 	} > "$RUN_DIR/run"
+	rm -f "$RUN_DIR/status"
 	tmuxp run-shell "bash '$RUN_DIR/run'"
-	status="$(cat "$RUN_DIR/status")"
+	status="$(cat "$RUN_DIR/status" 2>/dev/null || echo "none, the script did not run")"
 }
 RUN_SETUP=""   # shell code to run before the script
 

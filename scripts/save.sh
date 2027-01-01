@@ -16,20 +16,28 @@ delimiter=$'\t'
 #   all           - save every session (used by the auto-save-on-exit hooks,
 #                   which fire without a "current session" to target)
 #   <session>     - save this session instead of the current one
+#   -- <session>  - the same, whatever the name says (it may be "all" or "quiet")
 # Without "all" or a session argument the session the client is attached to is
 # saved.
 SCRIPT_OUTPUT=""
 SAVE_SESSION=""
+SAVE_TARGET=""        # "<id>:" of the session being saved, empty if there is none
 SAVE_ALL="false"
-for arg in "$@"; do
-	case "$arg" in
+NAME_REQUIRED="false" # after "--", an empty name does not mean the current session
+while [ "$#" -gt 0 ]; do
+	case "$1" in
 		quiet) SCRIPT_OUTPUT="quiet" ;;
 		all) SAVE_ALL="true" ;;
-		*) SAVE_SESSION="$arg" ;;
+		--) NAME_REQUIRED="true"; SAVE_SESSION="$2"; shift ;;
+		*) SAVE_SESSION="$1" ;;
 	esac
+	shift
 done
-if [ "$SAVE_ALL" != "true" ] && [ -z "$SAVE_SESSION" ]; then
-	SAVE_SESSION="$(tmux display-message -p "#{client_session}")"
+if [ "$SAVE_ALL" != "true" ]; then
+	if [ -z "$SAVE_SESSION" ] && [ "$NAME_REQUIRED" != "true" ]; then
+		SAVE_SESSION="$(tmux display-message -p "#{client_session}")"
+	fi
+	SAVE_TARGET="$(session_id_by_name "$SAVE_SESSION")" && SAVE_TARGET="$SAVE_TARGET:"
 fi
 
 # While FAILED_CALLS names a file, failed tmux calls are noted there, with the pane
@@ -398,6 +406,7 @@ save_session() {
 
 SAVED="false"         # whether at least one session was saved
 NOT_SAVED=""          # for the message
+MISSING=""            # the message, if there is no session of the given name
 SKIPPED=""            # same, for sessions the user chose not to save
 UNSAVED_SESSIONS=()   # both kinds
 
@@ -431,14 +440,20 @@ save_or_note() {
 }
 
 save_all() {
-	local session sessions="$SAVE_SESSION" retention_read="false"
+	local session sessions="$SAVE_TARGET" retention_read="false"
 	# Whatever was listed before a failure may not be all.
 	if [ "$SAVE_ALL" = "true" ] && ! sessions="$(tmux list-sessions -F "#{session_name}" 2>/dev/null)"; then
 		NOT_SAVED="tmux did not answer"
 		return
 	fi
-	# e.g. invoked with no attached client and no session arg
-	[ -n "$sessions" ] || { NOT_SAVED="no session found"; return; }
+	if [ -z "$sessions" ]; then
+		if [ -n "$SAVE_SESSION" ] || [ "$NAME_REQUIRED" = "true" ]; then
+			MISSING="no session named $SAVE_SESSION"
+		else   # e.g. invoked with no attached client and no session arg
+			NOT_SAVED="no session found"
+		fi
+		return
+	fi
 	# Now, because another server, with other settings, could be running at the end.
 	read_retention && retention_read="true"
 
@@ -485,7 +500,9 @@ main() {
 		save_all
 		if show_output; then
 			stop_spinner
-			if [ -n "$NOT_SAVED" ]; then
+			if [ -n "$MISSING" ]; then
+				display_message "tmux-persist: $MISSING"
+			elif [ -n "$NOT_SAVED" ]; then
 				display_message "tmux-persist: not saved: $NOT_SAVED"
 			elif [ "$SAVED" != "true" ]; then
 				display_message "tmux-persist: not saved: $SKIPPED (unnamed, and $save_unnamed_option is off)"

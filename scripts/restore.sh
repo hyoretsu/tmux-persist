@@ -43,6 +43,7 @@ RESTORE_LAYOUT_FILE=""
 #                scheduled/boot-time restore with no "current session" to
 #                target - see restore_all_sessions)
 #   <session>  - restore this session instead of the current one
+#   -- <session> - the same, whatever the name says (it may be "all" or "quiet")
 #   _deferred_focus_restore - internal, not user-facing: restores which
 #              pane/window/session had focus for every saved session, without
 #              re-restoring structure. Installed as a one-shot client-attached
@@ -52,27 +53,41 @@ RESTORE_LAYOUT_FILE=""
 #              this tmux id, whatever its name (it may be "all" or "quiet").
 #              Does nothing if that session is already gone, or if its name
 #              could not be used as a target: tmux reads "$1" as an id.
+#   _hook      - internal, not user-facing: the call comes from the plugin's own
+#              session-created hook.
 # Each session is saved separately (files named "<session>_*"), so restore only
 # ever touches this one session. Without "all" or a session argument the
 # session the client is attached to is restored.
 RESTORE_SESSION=""
+RESTORE_SESSION_ID=""   # empty if the session is not live
+RESTORE_ORIGIN=""       # "hook" or empty
 RESTORE_QUIET="false"
 RESTORE_ALL="false"
 RESTORE_DEFERRED_FOCUS="false"
-for arg in "$@"; do
-	case "$arg" in
+NAME_REQUIRED="false"   # after "--", an empty name does not mean the current session
+while [ "$#" -gt 0 ]; do
+	case "$1" in
 		quiet) RESTORE_QUIET="true" ;;
 		all) RESTORE_ALL="true" ;;
 		_deferred_focus_restore) RESTORE_DEFERRED_FOCUS="true" ;;
 		_session_id=*)
-			RESTORE_SESSION="$(tmux list-windows -t "${arg#*=}" -F "#{session_name}" 2>/dev/null | head -1)"
+			RESTORE_SESSION_ID="${1#*=}"
+			RESTORE_SESSION="$(session_name_by_id "$RESTORE_SESSION_ID")"
 			case "$RESTORE_SESSION" in ""|\$*) exit 0 ;; esac
 			;;
-		*) RESTORE_SESSION="$arg" ;;
+		_hook) RESTORE_ORIGIN="hook" ;;
+		--) NAME_REQUIRED="true"; RESTORE_SESSION="$2"; RESTORE_SESSION_ID=""; shift ;;
+		*) RESTORE_SESSION="$1"; RESTORE_SESSION_ID="" ;;
 	esac
+	shift
 done
-if [ "$RESTORE_ALL" != "true" ] && [ "$RESTORE_DEFERRED_FOCUS" != "true" ] && [ -z "$RESTORE_SESSION" ]; then
-	RESTORE_SESSION="$(tmux display-message -p "#{client_session}")"
+if [ "$RESTORE_ALL" != "true" ] && [ "$RESTORE_DEFERRED_FOCUS" != "true" ]; then
+	if [ -z "$RESTORE_SESSION" ] && [ "$NAME_REQUIRED" = "true" ]; then
+		[ "$RESTORE_QUIET" = "true" ] || display_message "tmux-persist: no session named "
+		exit 0
+	fi
+	[ -n "$RESTORE_SESSION" ] || RESTORE_SESSION="$(tmux display-message -p "#{client_session}")"
+	[ -n "$RESTORE_SESSION_ID" ] || RESTORE_SESSION_ID="$(session_id_by_name "$RESTORE_SESSION")"
 fi
 
 is_line_type() {

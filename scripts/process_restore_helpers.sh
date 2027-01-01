@@ -7,58 +7,50 @@ restore_pane_processes_enabled() {
 	fi
 }
 
-restore_pane_process() {
-	local pane_full_command="$1"
-	local session_name="$2"
-	local window_number="$3"
-	local pane_index="$4"
-	local dir="$5"
-	local command inline_strategy
-	if _process_should_be_restored "$pane_full_command" "$session_name" "$window_number" "$pane_index"; then
-		# Purely cosmetic (so an attached client visually follows along as
-		# processes relaunch pane by pane) - send-keys below already targets
-		# the pane directly by its full "session:window.pane" address, so
-		# the process itself restores correctly either way. Skipped with no
-		# attached client (e.g. a boot-time "restore everything" with
-		# nobody watching): switch-client fails loudly ("no current
-		# client") in that case, and the unqualified select-pane right
-		# after it - relying on switch-client having set the "current"
-		# window - would otherwise mark some pane active in whatever
-		# unrelated window tmux considers "current" server-side.
-		if tmux list-clients 2>/dev/null | \grep -q .; then
-			tmux switch-client -t "${session_name}:${window_number}"
-			tmux select-pane -t "$pane_index"
-		fi
+# Prints the id that a list ("<tab>0.1 %5<tab>...") has for a place, or fails.
+pane_at() { # window.pane list
+	local rest="${2#*$'\t'"$1 "}"
+	[ "$rest" != "$2" ] && echo "${rest%%$'\t'*}"
+}
 
-		# The pane's shell parses what is typed below, so every part that comes
-		# from the snapshot is quoted. Only inline strategies, which the user
-		# wrote, are typed as they are. A command that can't be typed safely is
-		# not restored.
-		inline_strategy="$(_get_inline_strategy "$pane_full_command")" || return # might not be defined
-		if [ -n "$inline_strategy" ]; then
-			# inline strategy exists
-			# check for additional "expansion" of inline strategy, e.g. `vim` to `vim -S`
-			if _strategy_exists "$inline_strategy"; then
-				local strategy_file="$(_get_strategy_file "$inline_strategy")"
-				inline_strategy="$("$strategy_file" "$pane_full_command" "$dir")"
-				inline_strategy="$(_quote_saved_words "$inline_strategy" "$pane_full_command")" || return
-			fi
-			command="$inline_strategy"
-		elif _strategy_exists "$pane_full_command"; then
-			local strategy_file="$(_get_strategy_file "$pane_full_command")"
-			local strategy_command="$("$strategy_file" "$pane_full_command" "$dir")"
-			command="$(_quote_saved_words "$strategy_command" "$pane_full_command")" || return
-		else
-			# just invoke the saved command
-			command="$(_quote_saved_words "$pane_full_command" "$pane_full_command")" || return
-		fi
-		# "-l" and "--": the text is never read as a key name or an option
-		tmux send-keys -t "${session_name}:${window_number}.${pane_index}" -l -- "$command"
-		tmux send-keys -t "${session_name}:${window_number}.${pane_index}" "C-m"
-	fi
+# Types a saved command into the pane that this restore created for it, if the command is
+# on the list. Returns 2 if it can't be typed safely.
+restore_pane_process() { # command session window pane dir
+	local command
+	_process_should_be_restored "$1" || return 0
+	command="$(_command_to_type "$1" "$5")" || return 2
+	# "-l" and "--": the text is never read as a key name or an option. In one call, so
+	# that a command is never left without its Enter.
+	[[ "$command" == *\; ]] && command="${command%;}\;"
+	local pane_id="$(pane_at "$3.$4" "$CREATED_PANES")"
+	tmux send-keys -t "$pane_id" -l -- "$command" \; send-keys -t "$pane_id" "C-m"
 }
 
 # private functions below
+
+# The pane's shell parses what is typed, so every part that comes from the snapshot is
+# quoted. Only inline strategies, which the user wrote, are typed as they are. Fails if the
+# command can't be typed safely.
+_command_to_type() { # command dir
+	local pane_full_command="$1" dir="$2" inline_strategy strategy_file strategy_command
+	inline_strategy="$(_get_inline_strategy "$pane_full_command")" || return # might not be defined
+	if [ -n "$inline_strategy" ]; then
+		# check for additional "expansion" of inline strategy, e.g. `vim` to `vim -S`
+		if _strategy_exists "$inline_strategy"; then
+			strategy_file="$(_get_strategy_file "$inline_strategy")"
+			inline_strategy="$("$strategy_file" "$pane_full_command" "$dir")"
+			inline_strategy="$(_quote_saved_words "$inline_strategy" "$pane_full_command")" || return
+		fi
+		printf '%s\n' "$inline_strategy"
+	elif _strategy_exists "$pane_full_command"; then
+		strategy_file="$(_get_strategy_file "$pane_full_command")"
+		strategy_command="$("$strategy_file" "$pane_full_command" "$dir")"
+		_quote_saved_words "$strategy_command" "$pane_full_command"
+	else
+		# just invoke the saved command
+		_quote_saved_words "$pane_full_command" "$pane_full_command"
+	fi
+}
 
 # Prints $1, text taken from the saved command $2, so that any shell (bash, zsh,
 # fish, dash, tcsh) reads each word literally. Words made only of safe characters
@@ -135,24 +127,7 @@ _quote_saved_words() {
 }
 
 _process_should_be_restored() {
-	local pane_full_command="$1"
-	local session_name="$2"
-	local window_number="$3"
-	local pane_index="$4"
-	if is_pane_registered_as_existing "$session_name" "$window_number" "$pane_index"; then
-		# Scenario where pane existed before restoration, so we're not
-		# restoring the proces either.
-		return 1
-	elif ! pane_exists "$session_name" "$window_number" "$pane_index"; then
-		# pane number limit exceeded, pane does not exist
-		return 1
-	elif _restore_all_processes; then
-		return 0
-	elif _process_on_the_restore_list "$pane_full_command"; then
-		return 0
-	else
-		return 1
-	fi
+	_restore_all_processes || _process_on_the_restore_list "$1"
 }
 
 _restore_all_processes() {

@@ -535,31 +535,14 @@ snapshot_valid() {
 	[ -f "$last" ] && [ -s "$last" ]
 }
 
-# Unpacks (./layout, ./pane_contents/) into the empty work folder of a restore from a
-# session's latest snapshot, auto-detecting the on-disk format. "m": GNU tar would give
-# the folder the time in the archive, and a save would remove it as a left-over one.
+# Unpacks a snapshot (./layout, ./pane_contents/) into the work folder of a restore.
+# First into a folder inside it: GNU tar would give the work folder the time and mode in
+# an old archive, and a save would remove it as a left-over one.
 # The body is a subshell, so the umask can't leak into the caller.
-snapshot_extract() (
+snapshot_extract() ( # snapshot file
 	umask 077
-	local session="$1"
-	local last="$(last_session_file "$session")"
-	[ -e "$last" ] || return
-	local target="$(readlink "$last")"
-	case "$target" in
-		*.tgz)
-			# together: one tarball with ./layout and ./pane_contents/
-			tar xzmf "$last" -C "$PERSIST_STAGING" 2>/dev/null
-			;;
-		*)
-			# separate (or a plain layout file): copy the layout, then unpack the
-			# companion pane-contents archive if present.
-			cp "$last" "$PERSIST_STAGING/layout"
-			local companion="$(persist_dir)/$(snapshot_companion_file "$target")"
-			[ -f "$companion" ] && tar xzmf "$companion" -C "$PERSIST_STAGING" 2>/dev/null
-			;;
-	esac
-	# As root, tar restores the archived mode of "." instead of using the umask.
-	chmod 0700 "$PERSIST_STAGING"
+	local folder="$PERSIST_STAGING/unpacked"
+	mkdir "$folder" && snapshot_unpack "$1" "$folder" && mv "$folder/"* "$PERSIST_STAGING"
 )
 
 # path helpers
@@ -669,22 +652,54 @@ read_retention() {
 		_MAX_SNAPSHOTS="$(get_tmux_option "$max_snapshots_option" "$default_max_snapshots")"
 }
 
+# Prints the name of every saved session, also if it starts with a dot. The file names are
+# sanitized, and every other function expects the real name.
+all_saved_session_names() {
+	shopt -s nullglob
+	local link
+	for link in "$(persist_dir)/"{,.}*_last; do
+		link="$(basename "$link")"
+		_unsanitize_session_from_path "${link%_last}"
+	done
+}
+
+file_time() { # file...
+	stat -L -c %Y "$@" 2>/dev/null || stat -L -f %m "$@" 2>/dev/null
+}
+
+# Prints the age limit for "all" and for automatic restores: a latest snapshot with an
+# older file time is too old. It is kept in tmux and stays the same until the server
+# ends, because the next save would move it. Prints nothing without any snapshot.
+restore_cutoff() {
+	local cutoff days session link newest=""
+	local -a links=()
+	cutoff="$(tmux show-option -gqv "$restore_cutoff_option")"
+	if [ -z "$cutoff" ]; then
+		while IFS= read -r session; do
+			link="$(last_session_file "$session")"
+			[ ! -e "$link" ] || links+=("$link")
+		done < <(all_saved_session_names)
+		[ "${#links[@]}" -eq 0 ] || newest="$(file_time "${links[@]}" | sort -n | tail -1)"
+		[ -n "$newest" ] || return
+		days="$(get_tmux_option "$delete_backup_after_option" "$default_delete_backup_after")"
+		[[ "$days" =~ ^[0-9]+$ ]] || days="$default_delete_backup_after"
+		# One day more, as in "find -mtime +7", which pruning uses.
+		cutoff=$((newest - (10#$days + 1) * 86400))
+		tmux set-option -g "$restore_cutoff_option" "$cutoff"
+	fi
+	echo "$cutoff"
+}
+
 # Runs remove_old_backups for every saved session (one "<session>_last" each),
 # except for the sessions given as arguments. Needs read_retention first.
 prune_all_old_backups() {
-	shopt -s nullglob
-	local link session kept
-	for link in "$(persist_dir)/"{,.}*_last; do
-		session="$(basename "$link")"
-		# The filename is already sanitized; recover the real session name so
-		# remove_old_backups() (which sanitizes its raw-name argument itself)
-		# doesn't double-encode it.
-		session="$(_unsanitize_session_from_path "${session%_last}")"
+	local session kept
+	while IFS= read -r session; do
 		for kept in "$@"; do
 			[ "$kept" = "$session" ] && continue 2
 		done
 		remove_old_backups "$session" "$_DELETE_AFTER" "$_MAX_SNAPSHOTS"
-	done
+	done < <(all_saved_session_names)
 }
 
 # One-time migration of a tmux-resurrect global snapshot (a single

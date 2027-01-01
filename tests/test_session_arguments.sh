@@ -206,7 +206,26 @@ wait_done 1
 tmuxp set-hook -gu session-closed
 assert_only_saved "session-closed hook" _bootstrap all work
 
+# --- a save that nobody is there to read the message of: still exit code 0, or
+# run-shell reports an error ---
+tmuxp set -g @persist-hook-post-save-all ""
 detach_clients
+assert_eq "$(tmuxp list-clients)" "" "no client: nobody is attached"
+empty_persist_dir
+run_script save.sh work
+assert_only_saved "no client, save.sh work" work
+assert_eq "$status" "0" "no client, save.sh work: exit code"
+run_script save.sh all
+assert_only_saved "no client, save.sh all" _bootstrap all work
+assert_eq "$status" "0" "no client, save.sh all: exit code"
+run_script save.sh missing
+assert_eq "$status" "0" "no client, no such session: exit code"
+tmuxp set -g @persist-save-unnamed off
+unnamed="$(tmuxp new-session -d -P -F '#{session_name}' cat)"
+run_script save.sh "$unnamed"
+assert_eq "$(state_of "$unnamed")" "" "no client, session not saved: nothing is stored"
+assert_eq "$status" "0" "no client, session not saved: exit code"
+
 teardown
 remove_test_folder "$RUN_DIR"
 finish

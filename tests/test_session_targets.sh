@@ -133,21 +133,27 @@ tmuxp set -g @persist-hook-post-save-layout ""
 tmuxp kill-session -t "$foo:"
 
 # --- changes during a save. It is held at its first call like <pattern>, the change
-# is made, and it goes on ---
+# is made, and it goes on. With hold_second=yes it is held at the second such call ---
 PANES='tmux list-panes *-F pane*'
 WINDOWS='tmux list-windows *-F window*'
 CONTENTS='tmux capture-pane -epJ*'
-LAST_CHECK='tmux list-panes *#{window_index}*'
+LIVE_PANES='tmux list-panes *#{window_index}*'   # before each staging and after it
+hold_second=""
 during_save() { # label pattern change save-arguments...
-	local label="$1" pattern="$2" change="$3" save
+	local label="$1" pattern="$2" change="$3" gate=change reached save
 	shift 3
 	si_hold change save before "$pattern"
 	printf -v RUN_SETUP 'export PATH=%q:$PATH SI_RUN=save' "$SI_DIR/bin"
 	run_script save.sh "$@" &
 	save=$!
 	RUN_SETUP=""
-	si_wait change && "$change"
-	si_go change
+	si_wait change && reached=yes || reached=""
+	if [ -n "$reached" ] && [ -n "$hold_second" ]; then
+		gate=second
+		si_next change second save before "$pattern" || reached=""
+	fi
+	[ -z "$reached" ] || "$change"
+	si_go "$gate"
 	wait "$save"
 	si_check "$label"
 	si_reset
@@ -224,7 +230,7 @@ assert_eq "$(saved_lines MORE)" "2" "$label: with the new text"
 assert_eq "$(state_of renamed)" "" "$label: nothing under the new name"
 tmuxp kill-session -t "$work:"
 
-label="group member renamed before the last check"
+label="group member renamed after staging, before the last check"
 member="$(tmuxp new-session -d -P -F '#{session_id}' -s member -t "$foobar")"
 empty_persist_dir
 run_script save.sh quiet member
@@ -232,7 +238,9 @@ before="$(state_of member)"
 assert_contains "$before" "member_last" "$label: has a snapshot"
 next_second
 rename_member() { tmuxp rename-session -t "$member:" member2; }
-during_save "$label" "$LAST_CHECK" rename_member quiet member
+hold_second=yes
+during_save "$label" "$LIVE_PANES" rename_member quiet member
+hold_second=""
 unpack_last member2
 assert_eq "$(cut -f 1-3 "$SNAPSHOT/layout" 2>/dev/null)" "grouped_session	member2	foobar" "$label: its group line, with the new name"
 assert_eq "$(files | tr ' ' '\n' | \grep -c '^member2_<time>')" "1" "$label: one snapshot"

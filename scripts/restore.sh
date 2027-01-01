@@ -198,10 +198,14 @@ new_own_state() {
 claim_session() {
 	new_own_state
 	session_state_set "$TARGET" "$STATE" "$OWN_STATE" && return
-	if session_state "$TARGET" >/dev/null; then
-		report_owned
-	else
+	local state
+	if ! state="$(session_state "$TARGET")"; then
 		report "'$RESTORE_SESSION' skipped: it was closed"
+	elif [ "$state" = "$STATE" ]; then
+		# Someone set the option by hand, for this session or globally.
+		report "'$RESTORE_SESSION' skipped: its option @persist-session can't be changed. Unset it, also the global one"
+	else
+		report_owned
 	fi
 	return 1
 }

@@ -44,7 +44,8 @@ if [ "$SAVE_ALL" != "true" ]; then
 fi
 
 # While FAILED_CALLS names a file, failed tmux calls are noted there, with the pane
-# or window that FAILED_FOR says they were for.
+# or window that FAILED_FOR says they were for. stage_session creates it. If a note can't
+# be written, the file is removed, and no later note makes it again: missing means failed.
 FAILED_CALLS=""
 FAILED_FOR="-"
 tmux() {
@@ -54,7 +55,7 @@ tmux() {
 	return "$status"
 }
 note_failure() {
-	[ -z "$FAILED_CALLS" ] || echo "$FAILED_FOR" >> "$FAILED_CALLS"
+	[ -z "$FAILED_CALLS" ] || { [ -f "$FAILED_CALLS" ] && echo "$FAILED_FOR" >> "$FAILED_CALLS"; } || rm -f "$FAILED_CALLS"
 }
 
 grouped_sessions_format() {
@@ -302,6 +303,7 @@ stage_session() {
 	local session="$1" layout_file="$(snapshot_layout_file "save")"
 	staging_empty
 	local FAILED_CALLS="$PERSIST_STAGING/failed_calls"
+	: > "$FAILED_CALLS"
 
 	if is_session_grouped "$session"; then
 		# grouped sessions share the original session's layout, so we only
@@ -326,13 +328,15 @@ list_live_panes() {
 	tmux list-panes -s -t "$SAVE_TARGET" -F "#{pane_id}${d}#{window_id}${d}#{window_index}${d}#{pane_index}${d}#{session_id} #{session_created} #{pid}${d}#{session_name}" 2>/dev/null
 }
 
-# True if a call for the staged snapshot failed. Calls for a pane or window that is no
-# longer among the live ones ($1) don't count: it closed in the meantime.
+# True if a call for the staged snapshot failed, or if that can't be told. Calls for a
+# pane or window that is no longer among the live ones ($1) don't count: it closed in the
+# meantime.
 staging_failed() {
 	local live="$1" id
+	[ -r "$PERSIST_STAGING/failed_calls" ] || return 0
 	while IFS= read -r id; do
 		[[ "$id" == "-" || "$d${live//$'\n'/$d}$d" == *"$d$id$d"* ]] && return
-	done 2>/dev/null < "$PERSIST_STAGING/failed_calls"
+	done < "$PERSIST_STAGING/failed_calls"
 	return 1
 }
 

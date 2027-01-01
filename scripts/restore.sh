@@ -88,7 +88,7 @@ OLD_PANE_SHELL=""     # what ran in it when it was checked
 REPLACED=""           # "true" once that is done
 EXISTING_PANES=""     # the panes that were there before, see pane_at
 CREATED_PANES=""      # the panes that this restore created, newest first
-OWN_WINDOWS=""        # the windows that it created: "<tab>0<tab>1<tab>"
+OWN_WINDOWS=""        # the windows that it created, as "<tab>0 @5": the user can move them
 MISSING=0             # number of saved panes that are not there
 WAITED_MS=0           # see wait_to_retry
 LOST=""               # why this restore must leave the session alone from now on
@@ -101,7 +101,7 @@ LAYOUT=""             # file with the prepared layout, see load_snapshot
 
 reset_session() {
 	STATE="" OWN_STATE="" INTERRUPTED="" CREATED_SESSION="" OLD_PANE="" REPLACED=""
-	EXISTING_PANES="" CREATED_PANES="" OWN_WINDOWS="$d" MISSING=0 WAITED_MS=0
+	EXISTING_PANES="" CREATED_PANES="" OWN_WINDOWS="" MISSING=0 WAITED_MS=0
 	LOST="" IDLE="" REFUSED="" NOT_TYPED="" TEXT_LOST=""
 }
 
@@ -326,12 +326,12 @@ may_replace_old_pane() {
 replace_old_pane() {
 	local window pane="$OLD_PANE" unchanged
 	owns_session || return
-	window="$(tmux display-message -p -t "$pane" "#{window_index}" 2>/dev/null)"
+	window="$(tmux display-message -p -t "$pane" "#{window_index} #{window_id}" 2>/dev/null)"
 	if may_replace_old_pane &&
 		unchanged="#{&&:#{==:#{pane_id},$pane},#{==:#{pane_current_command},$OLD_PANE_SHELL}}" &&
 		[ "$(on_server if-shell -F -t "$pane" "$unchanged" "kill-pane -t $pane ; display-message -p killed" 2>/dev/null)" = "killed" ]; then
 		REPLACED="true"
-		OWN_WINDOWS+="$window$d"
+		OWN_WINDOWS="$d$window$OWN_WINDOWS"
 	fi
 	OLD_PANE=""
 }
@@ -393,7 +393,8 @@ set_text() { # text target format command...
 
 # Creates a session with its state and exactly the name $RESTORE_SESSION. That is one call,
 # so the session's hook finds the state. tmux expands a new name as a format, so the name
-# is read from an option. Sets TARGET, and NEW_WINDOW and NEW_PANE to what is in it. Returns
+# is read from an option. Sets TARGET, and NEW_WINDOW (its number and id) and NEW_PANE to
+# what is in it. Returns
 #   1  tmux could not create it
 #   2  another session has the name by now
 #   3  this tmux changes the name
@@ -403,12 +404,12 @@ NEW_WINDOW=""
 create_session() { # new-session argument...
 	local name="$RESTORE_SESSION" temporary="persist-restore-$$" option="@persist-name-$$" made id now
 	new_own_state
-	made="$(on_server new-session -d -P -F "#{session_id} #{window_index} #{pane_id}" -s "$temporary" "$@" \
+	made="$(on_server new-session -d -P -F "#{session_id} #{pane_id} #{window_index} #{window_id}" -s "$temporary" "$@" \
 		"$THEN" set-option -t "$temporary:" @persist-session "$OWN_STATE" \
 		"$THEN" set-option -t "$temporary:" -- "$option" "$name" \
 		"$THEN" rename-session -t "$temporary:" "#{$option}" 2>/dev/null)"
 	[ -n "$made" ] || return 1
-	read -r id NEW_WINDOW NEW_PANE <<< "$made"
+	read -r id NEW_PANE NEW_WINDOW <<< "$made"
 	now="$(created_session_name "$id")"
 	if [ "$now" != "$name" ] && [[ "$name" == *\\* ]]; then
 		# Some versions put a backslash before some characters. The saved name already has
@@ -436,7 +437,7 @@ created_session_name() { # id
 
 # Creates one saved pane, in the session if it is live, or else with it.
 create_pane() { # window pane title dir
-	local window="$1" place="$1.$2" title="$3" dir="$4" shown="" last text_lost="" status
+	local window="$1" place="$1.$2" title="$3" dir="$4" shown="" text_lost="" own found status
 	local -a arguments
 	# Old versions saved a space as "\ ".
 	[ -d "$dir" ] || dir="${dir//\\ / }"
@@ -458,23 +459,25 @@ create_pane() { # window pane title dir
 		create_session "${arguments[@]}"
 		status=$?
 		if [ "$status" -eq 0 ]; then
-			[ "$NEW_WINDOW" = "$window" ] || on_server move-window -s "$TARGET$NEW_WINDOW" -t "$TARGET$window"
-			OWN_WINDOWS+="$window$d"
+			own="${NEW_WINDOW#* }"
+			[ "${NEW_WINDOW%% *}" = "$window" ] || on_server move-window -s "$TARGET$own" -t "$TARGET$window"
+			OWN_WINDOWS="$d$window $own$OWN_WINDOWS"
 		fi
 	else
 		# In the order of the file, so a pane goes behind the last one of its window.
-		last="$(tmux list-panes -s -t "$TARGET" -F "#{window_index} #{pane_id}" 2>/dev/null |
-			awk -v window="$window" '$1 == window { last = $2 } END { print last }')"
-		if [ -n "$last" ]; then
-			split_pane "$last" "${arguments[@]}" || {
+		own="$(pane_at "$window" "$OWN_WINDOWS")"
+		found="$(tmux list-panes -s -t "$TARGET" -F "#{window_index} #{window_id} #{pane_id}" 2>/dev/null |
+			awk -v window="$window" -v own="$own" 'own == "" ? $1 == window : $2 == own { found = $2 " " $3 } END { print found }')"
+		if [ -n "$found" ]; then
+			split_pane "${found#* }" "${arguments[@]}" || {
 				# Make room, but never in a window that was there before.
-				[[ "$OWN_WINDOWS" == *"$d$window$d"* ]] &&
-					on_server select-layout -t "$TARGET$window" tiled >/dev/null 2>&1 &&
-					split_pane "$last" "${arguments[@]}"
+				[ -n "$own" ] &&
+					on_server select-layout -t "$own" tiled >/dev/null 2>&1 &&
+					split_pane "${found#* }" "${arguments[@]}"
 			}
 		else
-			NEW_PANE="$(on_server new-window -d -P -F "#{pane_id}" -t "$TARGET$window" "${arguments[@]}" 2>/dev/null)"
-			[ -z "$NEW_PANE" ] || OWN_WINDOWS+="$window$d"
+			read -r NEW_PANE own <<< "$(on_server new-window -d -P -F "#{pane_id} #{window_id}" -t "$TARGET$window" "${arguments[@]}" 2>/dev/null)"
+			[ -z "$NEW_PANE" ] || OWN_WINDOWS="$d$window $own$OWN_WINDOWS"
 		fi
 		[ -n "$NEW_PANE" ]
 		status=$?
@@ -566,8 +569,7 @@ saved_pane_count() {
 restore_window_properties() {
 	local _ window layout automatic name target
 	while IFS="$f" read -r _ window _ _ layout automatic name; do
-		[[ "$OWN_WINDOWS" == *"$d$window$d"* ]] || continue
-		target="$TARGET$window"
+		target="$(pane_at "$window" "$OWN_WINDOWS")" || continue
 		on_server select-layout -t "$target" -- "$layout"
 		# `rename-window` is an extra command in some scenarios, but we opted for
 		# always doing it to keep the code simple.
@@ -640,15 +642,15 @@ restore_programs() {
 # The active pane and zoom of windows that this restore created, then the active and the
 # last window of a session that it created. No client is moved.
 restore_focus() {
-	local _ window index active zoomed last pane window_lines
+	local _ window index active zoomed last pane own window_lines
 	while IFS="$f" read -r _ window index active zoomed _; do
-		[ "$active" = 1 ] && [[ "$OWN_WINDOWS" == *"$d$window$d"* ]] || continue
+		[ "$active" = 1 ] && own="$(pane_at "$window" "$OWN_WINDOWS")" || continue
 		pane="$(pane_at "$window.$index" "$CREATED_PANES")" || continue
 		owns_session || return
-		on_server select-pane -t "$pane" 2>/dev/null
-		# The user can have zoomed it already.
+		# The user can have moved the pane, or zoomed it already.
+		on_server if-shell -F -t "$pane" "#{==:#{window_id},$own}" "select-pane -t $pane" 2>/dev/null
 		[ "$zoomed" != 1 ] ||
-			on_server if-shell -F -t "$pane" "#{?window_zoomed_flag,,1}" "resize-pane -Z -t $pane" 2>/dev/null
+			on_server if-shell -F -t "$pane" "#{==:#{window_id} #{window_zoomed_flag},$own 0}" "resize-pane -Z -t $pane" 2>/dev/null
 	done < <(layout_lines pane)
 	[ -n "$CREATED_SESSION$REPLACED" ] || return
 	window_lines="$(layout_lines window)"
@@ -656,7 +658,8 @@ restore_focus() {
 	active="$(awk -F "$f" '$3 == 1 { print $2; exit }' <<< "$window_lines")"
 	IFS="$f" read -r _ last active _ <<< "$(layout_lines group || echo "$f$last$f$active$f")"
 	for window in $last $active; do
-		on_server select-window -t "$TARGET$window" 2>/dev/null
+		own="$(pane_at "$window" "$OWN_WINDOWS")" || own="$window"
+		on_server select-window -t "$TARGET$own" 2>/dev/null
 	done
 }
 

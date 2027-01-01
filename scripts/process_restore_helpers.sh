@@ -7,7 +7,8 @@ restore_pane_processes_enabled() {
 	fi
 }
 
-# Prints the id that a list ("<tab>0.1 %5<tab>...") has for a place, or fails.
+# Prints the id that a list ("<tab>0.1 %5<tab>...") has for a place, or fails. Also for
+# windows ("<tab>0 @5<tab>...").
 pane_at() { # window.pane list
 	local rest="${2#*$'\t'"$1 "}"
 	[ "$rest" != "$2" ] && echo "${rest%%$'\t'*}"

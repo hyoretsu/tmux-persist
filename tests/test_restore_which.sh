@@ -233,8 +233,44 @@ groups_without_original() {
 	end_case "$label"
 }
 
+# Only a new session can join a group. The messages of earlier restores are still there, so
+# each member has a name of its own.
+complete_messages() { tmuxp show-messages | grep -v ' command: ' | grep -c 'complete!'; }
+live_member() {
+	local label how state before said member number=0 complete
+	for how in "by name" key; do
+		for state in "" unfinished done "done-$(($(date +%s) - 20))"; do
+			label="a live member, $how, state '$state'"
+			number=$((number + 1))
+			member="member$number"
+			main_snapshot main
+			member_snapshot "$member" main
+			new_idle main
+			tmuxp new-session -d -t main -s "$member"
+			set_state main "done"
+			[ -z "$state" ] || set_state "$member" "$state"
+			[ "$how" = "by name" ] || start_client "$member"
+			before="$(fingerprint)"
+			if [ "$how" = key ]; then
+				complete="$(complete_messages)"
+				restore_by_key "$label"
+				said="$(tmuxp show-messages | grep -v ' command: ')"
+				assert_eq "$(complete_messages)" "$complete" "$label: it is not called complete"
+			else
+				restore_run member "$member"
+				said="$(run_messages member)"
+				assert_not_contains "$said" "complete!" "$label: it is not called complete"
+			fi
+			assert_contains "$said" "'$member' was not restored" "$label: the message says so"
+			assert_eq "$(fingerprint)" "$before" "$label: nothing changes, nor the state"
+			[ "$how" = "by name" ] || end_client
+			end_case "$label"
+		done
+	done
+}
+
 restore_setup
 run_cases age_limit_of_all limit_is_set_once limit_from_two limit_setting numbered_sessions \
-	group_with_hook originals_of_members groups_without_original
+	group_with_hook originals_of_members live_member groups_without_original
 restore_teardown
 finish

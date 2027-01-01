@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# How a saved command gets into a restored pane: into that pane only, in full, and without
+# a trace in the user's paste buffers.
+
+source "$(dirname "$0")/helpers/test_helpers.sh"
+source "$(dirname "$0")/helpers/stand_ins.sh"
+source "$(dirname "$0")/helpers/save_fixture.sh"
+source "$(dirname "$0")/helpers/restore_fixture.sh"
+
+# --- synchronize-panes ---
+synchronized_live_window() {
+	local label="a live window with synchronize-panes" id
+	new_idle sync
+	run_program "$pane" live
+	note_pane live "$pane" "$job"
+	id="$(tmuxp split-window -d -h -P -F '#{pane_id}' -t "$pane")"
+	wait_prompt "$id"
+	tmuxp send-keys -t "$id" -l "prog unsent "
+	_shows_unsent() { [ "$(screen "$id" | tail -1)" = "RDYprog unsent" ]; }
+	poll_until 10 _shows_unsent || _ko "setup: text without Enter"
+	note_pane unsent "$id"
+	tmuxp set-window-option -t sync:0 synchronize-panes on
+	begin_snapshot sync
+	add_window 0 saved 1 '*'
+	add_pane 0 0 "" "" 1
+	add_pane 0 1
+	add_pane 0 2 "prog sync_2"
+	add_pane 0 3 "prog sync_3"
+	end_snapshot
+	restore_run sync quiet sync
+	assert_started_once "$label" sync_2 sync_3
+	assert_eq "$(lines_read_by live)" 0 "$label: the running program reads nothing"
+	assert_started unsent 0 "$label: text without Enter does not run"
+	assert_survives_resized live "$label: the program's pane is unchanged"
+	assert_survives_resized unsent "$label: the pane with the text is unchanged"
+	assert_eq "$(tmuxp show-window-options -v -t sync:0 synchronize-panes)" on "$label: it stays on"
+	end_case "$label"
+}
+
+synchronized_everywhere() {
+	local label="synchronize-panes for all windows"
+	tmuxp set-window-option -g synchronize-panes on
+	three_pane_snapshot sync saved
+	restore_run sync quiet sync
+	assert_three_panes sync saved "$label"
+	assert_eq "$(tmuxp show-window-options -gv synchronize-panes)" on "$label: it stays on"
+	tmuxp set-window-option -gu synchronize-panes
+	end_case "$label"
+}
+
+# --- length ---
+repeated() { # text length
+	local text=""
+	while [ "${#text}" -lt "$2" ]; do text="$text$1"; done
+	printf '%s' "${text:0:$2}"
+}
+length_and_sum() { printf '%s' "${#1} "; printf '%s' "$1" | cksum; } # text
+_args_arrived() { [ -s "$WORK/args" ]; }
+long_commands() {
+	local label saved
+	printf '%s\n' '#!/bin/bash' "printf '%s\n' \"\$*\" > '$WORK/args.new'" "mv '$WORK/args.new' '$WORK/args'" > "$WORK/bin/args"
+	chmod +x "$WORK/bin/args"
+	tmuxp set -g @persist-processes "prog args"
+	mkfifo "$WORK/nothing"
+	# Until bash reads its first line, the terminal keeps only the start of a long one.
+	echo "read -t 2 <> '$WORK/nothing'" > "$WORK/slow.bashrc"
+	for label in "2000 characters full of quotes" "12000 ordinary characters" "12000 characters, and the shell still starts"; do
+		case "$label" in
+			2000*) saved="$(repeated "it''s \"'a'\" " 1999)x" ;;
+			12000*) saved="$(repeated "please read this text " 11999)x" ;;
+		esac
+		begin_snapshot long
+		add_window 0 saved 1 '*'
+		add_pane 0 0 "args $saved" "" 1
+		end_snapshot
+		[[ "$label" != *starts ]] ||
+			tmuxp set -g default-command "env PS1=RDY HISTFILE= /bin/bash --noprofile --rcfile '$WORK/slow.bashrc'"
+		rm -f "$WORK/args"
+		restore_run long quiet long
+		poll_until 10 _args_arrived
+		assert_eq "$(length_and_sum "$(cat "$WORK/args" 2>/dev/null)")" "$(length_and_sum "$saved")" "$label: the command arrives in full"
+		assert_eq "$(run_errors long)" "" "$label: nothing is reported"
+		end_case "$label"
+	done
+	tmuxp set -g @persist-processes prog
+}
+
+# --- the user's paste buffers ---
+buffers() {
+	tmuxp list-buffers -F '#{buffer_name} #{buffer_size}' | while read -r name size; do
+		echo "$name $size $(tmuxp show-buffer -b "$name")"
+	done
+}
+# With this limit, one more unnamed buffer removes the oldest.
+buffers_stay() {
+	local label how before
+	tmuxp set -g buffer-limit 2
+	tmuxp set-buffer oldest
+	tmuxp set-buffer -b mine named
+	tmuxp set-buffer newest
+	before="$(buffers)"
+	assert_eq "$(echo "$before" | wc -l | tr -d ' ')" 3 "setup: three buffers"
+	for how in "the command is typed" "the pane is used right before" "the restore is killed"; do
+		label="paste buffers, $how"
+		lone_snapshot buffers
+		case "$how" in
+			"the command is typed")
+				restore_run buffers quiet buffers
+				assert_started_once "$label" saved_buffers ;;
+			"the pane is used right before")
+				hold_typing typing buffers 1
+				start_restore_run buffers quiet buffers
+				if held_at typing; then
+					pane="$(live_panes buffers)"
+					# tmux shows a script under the name of its shell, so not "prog".
+					run_cat "$pane"
+					note_pane live "$pane" "$job"
+					si_go typing
+				fi
+				finish_run buffers
+				assert_survives live "$label: nothing is typed"
+				assert_started saved_buffers 0 "$label: the saved program is not started" ;;
+			"the restore is killed")
+				si_hold typing buffers after "$FILLING"
+				start_restore_run buffers quiet buffers
+				if held_at typing; then
+					kill_run buffers
+					si_go typing
+				fi
+				finish_children buffers ;;
+		esac
+		assert_eq "$(buffers)" "$before" "$label: the same buffers in the same order"
+		end_case "$label"
+	done
+	tmuxp list-buffers -F '#{buffer_name}' | while read -r name; do tmuxp delete-buffer -b "$name"; done
+	tmuxp set -gu buffer-limit
+}
+
+restore_setup
+assert_ps_works
+run_cases synchronized_live_window synchronized_everywhere long_commands buffers_stay
+restore_teardown
+finish

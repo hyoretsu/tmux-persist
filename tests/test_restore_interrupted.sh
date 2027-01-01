@@ -18,9 +18,12 @@ two_programs() { # session
 }
 pane_at() { tmuxp list-panes -s -t "$1:" -F '#{window_index}.#{pane_index} #{pane_id}' | sed -n "s/^$2 //p"; } # session position
 # Holds a restore at a call and kills it. The call goes on later.
-kill_at() { # pattern [restore arguments...]
+kill_at() { # pattern|typing-<n> [restore arguments...]
 	local pattern="$1"; shift
-	si_hold point first before "$pattern"
+	case "$pattern" in
+		typing-*) hold_typing point first "${pattern#*-}" ;;
+		*) si_hold point first before "$pattern" ;;
+	esac
 	start_restore_run first "$@"
 	held_at point || return 1
 	kill_run first
@@ -101,7 +104,7 @@ killed_before_typing() {
 	for number in 0 1; do
 		label="killed before typing program $((number + 1))"
 		two_programs k
-		if kill_at "tmux *send-keys*prog k_$number*" quiet k; then
+		if kill_at "typing-$((number + 1))" quiet k; then
 			[ "$number" = 0 ] || wait_started k_0
 			panes="$(live_panes k)"
 			for place in 0 1; do
@@ -162,8 +165,8 @@ user_goes_on() {
 	tmuxp set -g @persist-processes '"~prog->prog *"'
 	for label in "the user starts the program" "the user saves"; do
 		two_programs k
-		if kill_at "tmux *send-keys*prog k_1*" quiet k; then
-			drop_child "tmux *send-keys*prog k_1*"
+		if kill_at typing-2 quiet k; then
+			drop_child "$TYPING"
 			wait_started k_0
 			last="$(last_of k)"
 			assert_last_stays k "$label, before"
@@ -217,7 +220,7 @@ killed_in_all() {
 	two_programs k1
 	two_programs k2
 	two_programs k3
-	if kill_at "tmux *send-keys*prog k2_1*" quiet all; then
+	if kill_at typing-4 quiet all; then
 		wait_started k1_1
 		wait_started k2_0
 		for pane in k1:0 k1:1 k2:0 k2:1; do

@@ -45,6 +45,13 @@ assert_set done third 0 third "set: as expected"
 assert_set done fourth 1 third "set: something else than expected"
 assert_eq "$(state_call session_state_set "$closed" "" x)" "|1" "set: closed session"
 assert_eq "$(state_of beta)" "untouched" "set: another session keeps its state"
+# A restore of another server, whose session has the same id.
+of_server() { state_call eval "SERVER_PID=$1; $2 #" "$alpha"; } # pid command, with the session as "$3"
+server="$(tmuxp display-message -p '#{pid}')"
+assert_eq "$(of_server "$server" 'session_state "$3"')" "third|0" "state, the caller's server"
+assert_eq "$(of_server 1 'session_state "$3"')" "|1" "state, another server: the session counts as gone"
+assert_eq "$(of_server 1 'session_state_set "$3" third other'); $(state_of alpha)" "|1; third" "set, another server: nothing changes"
+assert_eq "$(of_server "$server" 'session_state_set "$3" third fifth'); $(state_of alpha)" "|0; fifth" "set, the caller's server"
 set_state alpha ""
 before=""
 for state in "restoring-123-1700000000" unfinished "done-1700000000" "done"; do

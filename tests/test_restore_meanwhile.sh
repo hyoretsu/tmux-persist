@@ -34,7 +34,7 @@ program_in_new_pane() {
 program_while_typing() {
 	local label="the user starts a program while another pane's command is typed"
 	two_window_snapshot used
-	si_hold typing used before 'tmux *send-keys*prog used_0*'
+	hold_typing typing used 1
 	start_restore_run used quiet used
 	if held_at typing; then
 		pane="$(pane_of_window used 1)"
@@ -219,12 +219,12 @@ EOF
 	chmod +x "$WORK/bin/awk"
 }
 disk_full_at_layout() {
-	local label how found last failed ways="create write"
-	[ "$(id -u)" != 0 ] || ways=write   # root can write everywhere
+	local label how found last failed ways="unpack create write"
+	[ "$(id -u)" != 0 ] || ways="unpack write"   # root can write everywhere
 	# The work folder takes no new file once the snapshot is in it.
 	printf '/bin/chmod 500 "${!#}" && echo mv >> %q\n' "$WORK/disk-full" > "$WORK/lock-folder"
 	for how in $ways; do for found in none unset unfinished; do
-		label="the disk is full when the layout is prepared ($how), session: $found"
+		label="the disk is full before the restore can start ($how), session: $found"
 		two_window_snapshot full
 		last="$(last_of full)"
 		if [ "$found" != none ]; then
@@ -232,8 +232,12 @@ disk_full_at_layout() {
 			note_pane full "$pane"
 			[ "$found" = unset ] || set_state full "$found"
 		fi
-		[ "$how" = create ] && si_act full after 'mv */unpacked/*' "$WORK/lock-folder" 1 || write_full_awk
 		: > "$WORK/disk-full"
+		case "$how" in
+			unpack) si_fail full 'tar *unpacked*' fail; echo tar > "$WORK/disk-full" ;;
+			create) si_act full after 'mv */unpacked/*' "$WORK/lock-folder" ;;
+			write) write_full_awk ;;
+		esac
 		restore_run full quiet full
 		failed="$(cat "$WORK/disk-full")"
 		rm -f "$WORK/disk-full" "$WORK/bin/awk"

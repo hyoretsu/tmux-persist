@@ -70,7 +70,7 @@ late_hook() {
 second_while_first_types() {
 	local label="a second restore" first
 	three_pane_snapshot two saved
-	si_hold typing first before 'tmux *send-keys*prog saved_*'
+	hold_typing typing first 1
 	start_restore_run first quiet two
 	first="$started"
 	if held_at typing; then
@@ -115,7 +115,7 @@ both_create() {
 	si_hold creating first before 'tmux *new-session*'
 	start_restore_run first quiet two
 	if held_at creating; then
-		si_hold typing second before 'tmux *send-keys*prog saved_0_0*'
+		hold_typing typing second 1
 		start_restore_run second quiet two
 		if held_at typing; then
 			si_go creating
@@ -170,18 +170,17 @@ taken_over() {
 # --- a session that the user closes or renames during its restore ---
 # Calls <change> while the restore of "gone" is held at each of three points.
 at_three_points() { # label change check
-	local point pattern before
+	local point before
 	for point in "the second pane" "the first program" "the second program"; do
-		case "$point" in
-			"the second pane") pattern='tmux *split-window*' ;;
-			"the first program") pattern='tmux *send-keys*prog saved_0_0*' ;;
-			"the second program") pattern='tmux *send-keys*prog saved_0_1*' ;;
-		esac
 		new_idle other
 		run_program "$pane" live
 		note_pane other "$pane" "$job"
 		three_pane_snapshot gone saved
-		si_hold point gone before "$pattern"
+		case "$point" in
+			"the second pane") si_hold point gone before 'tmux *split-window*' ;;
+			"the first program") hold_typing point gone 1 ;;
+			"the second program") hold_typing point gone 2 ;;
+		esac
 		start_restore_run gone quiet gone
 		if held_at point; then
 			gone_id="$(id_of gone)"
@@ -216,7 +215,7 @@ _server_gone() { _ended "$SERVER_PID"; }
 server_ends() {
 	local label="the server ends"
 	lone_snapshot server1 server2 server3
-	si_hold typing all before 'tmux *send-keys*prog saved_server*'
+	hold_typing typing all 1
 	start_restore_run all quiet all
 	if held_at typing; then
 		assert_eq "$(session_names | wc -w | tr -d ' ')" 2 "$label: one session is restored so far"

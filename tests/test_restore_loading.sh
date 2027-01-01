@@ -90,6 +90,7 @@ load_killed() {
 	note_pane program "$(live_panes program)" "$job"
 	lone_snapshot young program
 	tmuxp set -g @persist-auto-restore on
+	tmuxp set -g @persist-marks 1   # from before auto-restore was turned off
 	si_hold loading first before 'tmux *split-window*'
 	start_group first "$PLUGIN_DIR/persist.tmux"
 	if held_at loading; then
@@ -224,6 +225,24 @@ server_replaced() {
 	done
 }
 
+server_replaced_before_marks() {
+	local label="the server is replaced before the marks are set" before=""
+	new_idle young
+	tmuxp set -g @persist-auto-restore on
+	si_hold marks load before 'tmux *@persist-marks*1*'
+	start_run load "$PLUGIN_DIR/persist.tmux"
+	if held_at marks; then
+		lone_snapshot young
+		replace_server young
+		si_go marks
+	fi
+	finish_run load
+	assert_new_server_unchanged "$label" young
+	assert_eq "$(marks)" "" "$label: the marks are not set"
+	unload_hook
+	end_case "$label"
+}
+
 # The hook's command starts only when another server has the socket.
 server_replaced_before_hook() {
 	local label="the server is replaced before its hook starts" command before=""
@@ -247,6 +266,6 @@ server_replaced_before_hook() {
 restore_setup
 assert_ps_works
 run_cases turned_off_and_reloaded created_during_load load_killed old_hook closed_during_load \
-	server_replaced server_replaced_before_hook
+	server_replaced server_replaced_before_marks server_replaced_before_hook
 restore_teardown
 finish

@@ -13,6 +13,10 @@ SERVER_PID=""
 # Seconds until a gate must be reached, and until it opens by itself, on a busy machine.
 SI_WAIT_LIMIT=25
 export SI_HOLD_LIMIT=40
+# The call that types a command (send-keys or paste-buffer), and the one that first has its
+# text (send-keys, load-buffer or set-buffer).
+TYPING='tmux *if-shell*[nt][de]-[kb][eu]*'
+FILLING='tmux *[dt]-[kb][eu]*'
 SHELL_COMMAND="env PS1=RDY HISTFILE= /bin/bash --norc --noprofile"
 
 write_prog() { # folder
@@ -137,6 +141,12 @@ run_program() { # pane id
 	type_line "$1" "prog $2"
 	poll_until 10 runs "$2" || _ko "setup: prog $2 does not run"
 	job="$(process_of "$2")"
+}
+_runs_cat() { [ "$(pane_value "$1" '#{pane_current_command}')" = cat ]; }
+run_cat() { # pane
+	type_line "$1" cat
+	poll_until 10 _runs_cat "$1" || _ko "setup: cat does not run"
+	_child_of "$(pane_value "$1" '#{pane_pid}')" || _ko "setup: no process of cat"
 }
 run_background_job() { # pane [redirections]
 	rm -f "$WORK/job"
@@ -388,6 +398,15 @@ two_window_snapshot() { # session
 
 start_restore_run() { start_run "$1" "$RESTORE" "${@:2}"; } # run [arguments...]
 restore_run() { start_restore_run "$@"; finish_run "$1"; }   # run [arguments...]
+# Before the n-th command that a run types. The gates before it are open.
+hold_typing() { # gate run n
+	local i
+	for ((i = 1; i < $3; i++)); do
+		si_hold "0.$1.$i" "$2" before "$TYPING"
+		si_go "0.$1.$i"
+	done
+	si_hold "$1" "$2" before "$TYPING"
+}
 # Runs "restore.sh <arguments>" once per session, at the same time: "@" in an argument
 # stands for the name, "%" for the id. $ONE_BY_ONE runs them one after the other, for a
 # version whose restores disturb each other.

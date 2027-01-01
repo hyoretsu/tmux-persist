@@ -25,19 +25,34 @@ restore_pane_process() { # command session window pane dir
 	_type_command "$(pane_at "$3.$4" "$CREATED_PANES")" "$text"
 }
 
-# Prints a pane's terminal and the process that it was started with.
+# Prints a pane's terminal, the process that it was started with, and the default-command.
 pane_terminal() { # pane
-	tmux display-message -p -t "$1" "#{pane_tty} #{pane_pid}" 2>/dev/null
+	tmux display-message -p -t "$1" "#{pane_tty} #{pane_pid} #{default-command}" 2>/dev/null
 }
 
-# 0: nothing but the pane's own process runs on its terminal, 1: something does,
+# Prints the process of the pane's shell. Some shells, such as tcsh, don't replace
+# themselves by the default-command that tmux lets them run, but wait for it.
+_pane_shell() { # pid default-command
+	local args child=""
+	if [ -n "$2" ]; then
+		args="$(ps -ww -o args= -p "$1" 2>/dev/null)"
+		[[ "$args" != *" -c $2" ]] || child="$(pgrep -P "$1")"
+	fi
+	[[ "$child" =~ ^[0-9]+$ ]] && echo "$child" || echo "$1"
+}
+
+# 0: nothing but the pane's own shell runs on its terminal, 1: something does,
 # 2: that can't be checked.
-runs_nothing_else() { # terminal pid
-	local pids
+runs_nothing_else() { # terminal pid default-command
+	local pids pid shell
 	[ -n "$1" ] && [ -n "$2" ] && pids="$(ps -o pid= -t "${1#/dev/}" 2>/dev/null)" || return 2
 	pids=" $(echo $pids) "
 	[[ "$pids" == *" $2 "* ]] || return 2
-	[ "$pids" = " $2 " ]
+	[ "$pids" != " $2 " ] || return 0
+	shell="$(_pane_shell "$2" "$3")"
+	for pid in $pids; do
+		[ "$pid" = "$2" ] || [ "$pid" = "$shell" ] || return 1
+	done
 }
 
 is_shell() { # name default-shell
@@ -83,24 +98,26 @@ command_to_type() { # command dir
 # Sets PANE_SHELL to what runs. Returns 3 if the pane is gone.
 PANE_SHELL=""
 _shell_is_ready() { # pane
-	local id terminal pid mode default_shell foreground
+	local id terminal pid mode default_shell default_command foreground
 	{
 		read -r id terminal pid mode
 		IFS= read -r PANE_SHELL
 		IFS= read -r default_shell
+		IFS= read -r default_command
 	} <<< "$(on_server display-message -p -t "$1" "#{pane_id} #{pane_tty} #{pane_pid} #{pane_in_mode}
 #{pane_current_command}
-#{default-shell}" 2>/dev/null)"
+#{default-shell}
+#{default-command}" 2>/dev/null)"
 	[ "$id" = "$1" ] || return 3
 	[ "$mode" = 0 ] || return 1
 	# The default-command can name a shell that is not on the list.
 	is_shell "$PANE_SHELL" "$default_shell" ||
 		{ [ -n "$PANE_SHELL" ] && [[ " ${TMUX_DEFAULT_COMMAND//\// } " == *" $PANE_SHELL "* ]]; } || return 1
-	runs_nothing_else "$terminal" "$pid"
+	runs_nothing_else "$terminal" "$pid" "$default_command"
 	[ $? -eq 1 ] || return 0
 	foreground="$(ps -o tpgid= -p "$pid" 2>/dev/null | tr -d ' ')"
 	if [ -n "$foreground" ]; then
-		[ "$foreground" = "$pid" ]
+		[ "$foreground" = "$(_pane_shell "$pid" "$default_command")" ]
 	else
 		# It can't be told. A new session of the hook is treated as in may_replace_old_pane.
 		[ "$RESTORE_ORIGIN" = "hook" ]

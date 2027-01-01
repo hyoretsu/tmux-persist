@@ -276,12 +276,12 @@ started_as_plain_shell() { # start-command default-command
 # seconds of a session: some prompts keep one.
 # Nothing may happen between this and the removal.
 may_replace_old_pane() {
-	local terminal pid alone now age id created window mark shell default_shell start_command default_command
+	local terminal pid command alone now age id created window mark shell default_shell start_command default_command
 	local others panes seen deadline=$((SECONDS + 3))
 	[ -n "$OLD_PANE" ] || return
-	read -r terminal pid <<< "$(pane_terminal "$OLD_PANE")"
+	read -r terminal pid command <<< "$(pane_terminal "$OLD_PANE")"
 	while :; do
-		runs_nothing_else "$terminal" "$pid"
+		runs_nothing_else "$terminal" "$pid" "$command"
 		alone=$?
 		now="$(date +%s)"
 		# Not with display-message: without the pane, #{session_created} ends the server of
@@ -582,11 +582,11 @@ restore_window_properties() {
 # True if the pane shows a shell, and nothing else runs in it as far as that can be told.
 # After an interruption the shell may still be starting, so wait for it.
 shows_idle_shell() { # pane
-	local terminal pid shell deadline="$SECONDS"
+	local terminal pid command shell deadline="$SECONDS"
 	[ -z "$INTERRUPTED" ] || deadline=$((SECONDS + 3))
-	read -r terminal pid <<< "$(pane_terminal "$1")"
+	read -r terminal pid command <<< "$(pane_terminal "$1")"
 	while :; do
-		runs_nothing_else "$terminal" "$pid"
+		runs_nothing_else "$terminal" "$pid" "$command"
 		if [ $? -ne 1 ]; then
 			shell="$(tmux display-message -p -t "$1" "#{pane_current_command} #{default-shell}" 2>/dev/null)"
 			is_shell "${shell%% *}" "${shell#* }" && return

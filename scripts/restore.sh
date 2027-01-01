@@ -251,13 +251,13 @@ started_as_plain_shell() { # start-command default-command
 }
 
 # True if the old pane may be replaced: the session is new, the pane is its only one and
-# nobody else's, and it shows an unused shell. Whatever can't be checked counts as use.
+# nobody else's, no restore created it, and it shows an unused shell. Whatever can't be checked counts as use.
 # A new pane has no shell for a moment, and a new shell runs programs while it starts, so
 # wait up to 3 seconds. The hook doesn't wait for a program that stays in the first 5
 # seconds of a session: some prompts keep one.
 # Nothing may happen between this and the removal.
 may_replace_old_pane() {
-	local terminal pid alone now age id created window shell default_shell start_command default_command
+	local terminal pid alone now age id created window mark shell default_shell start_command default_command
 	local others panes seen deadline=$((SECONDS + 3))
 	[ -n "$OLD_PANE" ] || return
 	read -r terminal pid <<< "$(pane_terminal "$OLD_PANE")"
@@ -268,17 +268,17 @@ may_replace_old_pane() {
 		# Not with display-message: without the pane, #{session_created} ends the server of
 		# tmux 3.2a.
 		{
-			read -r id created window
+			read -r id created window mark
 			IFS= read -r shell
 			IFS= read -r default_shell
 			IFS= read -r start_command
 			IFS= read -r default_command
-		} <<< "$(tmux list-panes -s -t "$TARGET" -f "#{==:#{pane_id},$OLD_PANE}" -F "#{pane_id} #{session_created} #{window_id}
+		} <<< "$(tmux list-panes -s -t "$TARGET" -f "#{==:#{pane_id},$OLD_PANE}" -F "#{pane_id} #{session_created} #{window_id} #{@persist-pane}
 #{pane_current_command}
 #{default-shell}
 #{pane_start_command}
 #{default-command}" 2>/dev/null)"
-		[ "$id" = "$OLD_PANE" ] || return
+		[ "$id" = "$OLD_PANE" ] && [ -z "$mark" ] || return
 		OLD_PANE_SHELL="$shell"
 		# Not with #{window_linked}: tmux 3.2a also prints 1 while the session's hook runs.
 		[ "$(tmux list-windows -a -F "#{window_id}" 2>/dev/null | \grep -cx "$window")" = 1 ] || return
@@ -457,6 +457,8 @@ create_pane() { # window pane title dir
 	fi
 	if [ "$status" -eq 0 ]; then
 		CREATED_PANES="$d$place $NEW_PANE$CREATED_PANES"
+		# A later restore must not replace it.
+		on_server set-option -p -t "$NEW_PANE" @persist-pane restored 2>/dev/null
 		set_text "$title" "$NEW_PANE" "#{pane_title}" on_server select-pane -t "$NEW_PANE" -T 2>/dev/null
 	elif [ -n "$shown" ]; then
 		rm -f "$shown"

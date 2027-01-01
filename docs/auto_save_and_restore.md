@@ -103,7 +103,7 @@ To restore a specific session by name from the shell:
 A restore adds the windows and panes that are missing. It never closes or types into a
 pane that is in use. Only the single pane of a new session is replaced, and only if it
 shows a shell with nothing running in it. The session must be less than a minute old,
-unless auto-restore does it.
+unless auto-restore does it. A pane that a restore created is never replaced.
 
 If the restore keeps a shell in the place of a saved program, a message names the
 program. To start it, run `tmux kill-session` in that session and open the session

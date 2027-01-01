@@ -10,6 +10,8 @@ source "$(dirname "$0")/helpers/test_helpers.sh"
 #   - With "no-list", the sessions can't be listed, or only the first if it is not empty.
 #   - The session in "only" is listed as if it were all.
 #   - With "slow", the spinner's messages take a while, and "order" gets every message.
+#   - With "end-spinner", the spinner that calls it is killed. Only processes of this
+#     test find this stand-in, so it can be no other run's spinner.
 #   - tmux kills a "#()" job when the client that started it exits, so clients that
 #     show a "not saved" or "no session named" message are held.
 # A leading -u is not counted. It calls everything by full path, and never another
@@ -21,6 +23,10 @@ cat > "$BIN_DIR/tmux" <<STUB
 export SI_ACTIVE=1
 call="\$*"
 [ "\$1" = -u ] && call="\${call#-u }"
+if [ -e "$BIN_DIR/end-spinner" ] && [[ "\$call" == display-message*Saving...* ]]; then
+	# asks again for the parent: if it is gone, that is another process
+	exec /usr/bin/perl -e 'kill "KILL", \$ARGV[0] if \$ARGV[0] > 1 && getppid() == \$ARGV[0]' "\$PPID"
+fi
 if [ -e "$BIN_DIR/close" ]; then
 	id="\$(<"$BIN_DIR/close")"
 	if [[ "\$call" == "list-windows -t closing: -F window"* || "\$call" == "list-windows -t \$id: -F window"* ]]; then
@@ -71,10 +77,32 @@ messages() { shown "$1" | wc -l | tr -d ' '; }
 
 job_done() { ! kill -0 "$1" 2>/dev/null; }
 
+# A spinner that is never stopped would hold run-shell, and this test, forever. This
+# ends it. If that does not help, it ends the test server.
+hung=""
+end_spinner() { # condition that shows that save.sh is free...
+	hung=1
+	: > "$BIN_DIR/end-spinner"
+	poll_until 5 "$@" && rm -f "$BIN_DIR/end-spinner" && return
+	tmuxp kill-server
+}
+# Every later save would hang as well.
+stop_if_hung() {
+	[ -n "$hung" ] || return
+	_ko "the rest was not run, because a save hung"
+	detach_all_control_clients
+	teardown
+	# A spinner that still runs needs the stand-in to end.
+	[ -e "$BIN_DIR/end-spinner" ] && echo "  Kept: $BIN_DIR" || remove_test_folder "$BIN_DIR"
+	finish
+	exit 1
+}
+
 # Runs save.sh with exactly these arguments and sets $status, $saved (new "saved!"
 # messages), $dropped (the new "not saved" message) and $missing (the number of new
 # "no session named" messages).
 run_save() { # [args...]
+	stop_if_hung
 	local before="$(messages 'environment saved!')" dropped_before="$(messages 'not saved')"
 	local missing_before="$(messages 'no session named')"
 	# Through a file: run-shell would expand formats in the arguments.
@@ -85,13 +113,12 @@ run_save() { # [args...]
 	rm -f "$BIN_DIR/status"
 	tmuxp run-shell "bash '$BIN_DIR/run'" &
 	local job=$!
-	# A spinner that is never stopped would hold run-shell, and this test, forever.
 	if ! poll_until 30 job_done "$job"; then
-		pkill -KILL -f "$PLUGIN_DIR/scripts/tmux_spinner.sh"
-		kill "$job" 2>/dev/null
+		end_spinner job_done "$job"
+		jobs -rp | \grep -qx "$job" && kill "$job" 2>/dev/null
 	fi
 	wait "$job" 2>/dev/null
-	status="$(cat "$BIN_DIR/status" 2>/dev/null || echo "none, save.sh did not finish")"
+	status="$([ -z "$hung" ] && cat "$BIN_DIR/status" 2>/dev/null || echo "none, save.sh did not finish")"
 	saved=$(( $(messages 'environment saved!') - before ))
 	missing=$(( $(messages 'no session named') - missing_before ))
 	dropped=""
@@ -252,12 +279,13 @@ for i in 1 2 3; do   # a message is almost always, but not certainly, under way 
 	assert_contains "$(tail -1 "$BIN_DIR/order")" "no session named missing" "the spinner's last message comes before the result ($i)"
 done
 rm -f "$BIN_DIR/slow"
+stop_if_hung
 # TERM may be ignored, and then the spinner ignores it too
 printf '%q work; : > %q\n' "$PLUGIN_DIR/scripts/save.sh" "$BIN_DIR/returned" > "$BIN_DIR/run"
 tmuxp run-shell -b "trap '' TERM; bash '$BIN_DIR/run'"
 returned() { [ -e "$BIN_DIR/returned" ]; }
 poll_until 15 returned
-returned && _ok "TERM ignored: save.sh returns" || { _ko "TERM ignored: save.sh returns"; pkill -KILL -f "$PLUGIN_DIR/scripts/tmux_spinner.sh"; }
+returned && _ok "TERM ignored: save.sh returns" || { _ko "TERM ignored: save.sh returns"; end_spinner returned; }
 
 # --- names reach display-message, which expands formats: they are shown as they are ---
 poll_payload() { tmuxp display-message -p "#('$BIN_DIR/pwned' $1)" \; run-shell "sleep 0.5" >/dev/null; poll_until 10 pwned "$1"; }

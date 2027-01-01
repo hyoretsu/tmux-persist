@@ -139,6 +139,41 @@ for format in together separate; do
 		si_check "$label"
 	done
 
+	# --- the newest one is cut off after its layout ---
+	label="newest cut off after its layout ($FORMAT)"
+	new_case
+	make_snapshot alpha 20200101T000000 text; good="$made"
+	make_snapshot alpha 20200102T000000 text
+	head -c 200000 /dev/urandom > "$WORK/made/pane_contents/pane-alpha:0.0"
+	if [ "$FORMAT" = separate ]; then
+		archive="$(contents_file "$made")"
+		tar czf "$WORK/whole" -C "$WORK/made" ./pane_contents
+		cut_layout="$(cat "$DIR/$made")"
+	else
+		archive="$made"
+		tar czf "$WORK/whole" -C "$WORK/made" ./layout ./pane_contents
+	fi
+	head -c 100000 "$WORK/whole" > "$DIR/$archive"
+	[ "$FORMAT" = separate ] || cut_layout="$(tar xzOf "$DIR/$archive" ./layout 2>/dev/null)"
+	assert_contains "$cut_layout" "pane	alpha" "$label: its layout can still be read"
+	point_last alpha "${made/0102/0103}"
+	assert_eq "$(helper snapshot_last alpha)|$(last_of alpha)" "$good|0|$good" "$label: a repair takes the older one"
+
+	# --- no space for the newest one, but for an older one ---
+	label="no space for the newest ($FORMAT)"
+	new_case
+	make_snapshot alpha 20200101T000000 text
+	make_snapshot alpha 20200102T000000 text; newest="$made"
+	point_last alpha "${made/0102/0103}"
+	before="$(everything)"
+	si_fail R 'tar x*20200102T000000* -C *' fail
+	run R "$WORK/call" snapshot_last alpha
+	assert_contains "$(si_log R)" " -C " "$label: it tried to unpack"
+	assert_eq "$(run_output R)|$((RUN_STATUS != 0))" "|1" "$label: a repair fails"
+	assert_eq "$(everything)" "$before" "$label: and does not take the older one"
+	assert_eq "$(helper snapshot_last alpha)" "$newest|0" "$label: with space it takes the newest"
+	si_check "$label"
+
 	# --- an automatic save repairs, even while it may not save ---
 	new_case alpha
 	make_snapshot alpha 20200101T000000 text; first="$made"

@@ -64,6 +64,7 @@ See [restoring pane contents](restoring_pane_contents.md).
 | `@persist-save-on-exit` | `on` | Auto-save on `client-detached` and `session-closed` (detach, disconnect, exit). `'off'` removes the hooks. |
 | `@persist-auto-restore` | `on` | Auto-restore a session's contents when a session of that name is created. `'off'` removes the hook. |
 | `@persist-save-unnamed` | `on` | Save sessions with no explicit name (numeric tmux names like `0`, `1`, …). On by default so nothing is ever silently skipped. The numbers start over with each server, so after a restart plain `tmux` creates session `0` and restores the snapshot saved as `0`. `'off'` skips them to avoid persist-dir clutter. |
+| `@persist-startup-restore` | `off` | `'on'` restores all saved sessions when the tmux server starts. The first terminal waits for them, for at most 60 seconds. Only on a server whose socket is called `default`. See [restore everything when tmux starts](auto_save_and_restore.md#restore-everything-when-tmux-starts). |
 
 See [automatic saving and restoring](auto_save_and_restore.md), which also
 covers saving on `Ctrl-d` via shell integration.
@@ -87,5 +88,5 @@ without hardcoding paths:
 
 ## Internal (do not set)
 
-`@persist-initialized` and `@persist-legacy-warned` are per-server markers the
-plugin manages itself.
+`@persist-initialized`, `@persist-legacy-warned`, `@persist-startup` and
+`@persist-startup-late` are per-server markers the plugin manages itself.

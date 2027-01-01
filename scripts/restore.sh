@@ -42,6 +42,7 @@ RESTORE_ORIGIN=""       # "hook" or empty
 RESTORE_QUIET="false"
 RESTORE_ALL="false"
 RESTORE_AUTOMATIC="false"   # by the hook, or while the plugin is loaded
+RESTORE_STARTUP="false"     # with "all": by @persist-startup-restore
 RESTORE_DEFERRED_FOCUS="false"
 NAME_REQUIRED="false"   # after "--", an empty name does not mean the current session
 # Before any session is looked up: on another server, its id is another session's.
@@ -56,7 +57,7 @@ while [ "$#" -gt 0 ]; do
 			RESTORE_SESSION="$(session_name_by_id "$RESTORE_SESSION_ID")" || exit 0
 			RESTORE_AUTOMATIC="true"
 			;;
-		_server_pid=*) [ "$SERVER_PID" = "${1#*=}" ] || exit 0 ;;
+		_server_pid=*) [ "$SERVER_PID" = "${1#*=}" ] || exit 0; RESTORE_STARTUP="true" ;;
 		_hook) RESTORE_ORIGIN="hook" ;;
 		--) NAME_REQUIRED="true"; RESTORE_SESSION="$2"; RESTORE_SESSION_ID=""; shift ;;
 		*) RESTORE_SESSION="$1"; RESTORE_SESSION_ID="" ;;
@@ -953,6 +954,12 @@ restore_all_sessions() {
 	done
 }
 
+# From now on, automatic saves no longer wait for a startup restore, see autosave_allowed.
+end_startup_restore() {
+	local condition="#{&&:#{==:#{pid},$SERVER_PID},#{==:#{$startup_option},1}}"
+	tmux if-shell -F "$condition" "set-option -g $startup_option done" 2>/dev/null
+}
+
 # Older versions set this hook to restore the focus once a client attached.
 remove_deferred_focus_hook() {
 	local hook _
@@ -972,7 +979,10 @@ main() {
 	if [ "$RESTORE_ALL" = "true" ]; then
 		done_message="Tmux restore complete (all sessions)!"
 		none_message="No saved tmux-persist sessions found!"
+		# Not for a run by hand: if that is interrupted, the startup restore may go on.
+		[ "$RESTORE_STARTUP" != "true" ] || trap end_startup_restore EXIT
 		restore_all_sessions
+		end_startup_restore
 	else
 		show_output && start_spinner "Restoring..." ""
 		restore_session

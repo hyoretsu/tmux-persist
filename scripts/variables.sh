@@ -93,6 +93,11 @@ default_save_on_exit="on"
 auto_restore_option="@persist-auto-restore"
 default_auto_restore="on"
 
+# Restore all saved sessions when the server starts, while the first client waits. Only on
+# a server whose socket is called "default". Set to 'on' to enable.
+startup_restore_option="@persist-startup-restore"
+default_startup_restore="off"
+
 # Save sessions that have no explicit name. tmux names an unnamed session with a
 # number (0, 1, 2, ...), counting from 0 again on each server, so these are
 # usually throwaway sessions - but a session can also be deliberately,
@@ -113,3 +118,7 @@ default_save_unnamed="on"
 marks_option="@persist-marks"
 # The age limit for "all" and for automatic restores, see restore_cutoff.
 restore_cutoff_option="@persist-restore-cutoff"
+# "1" while a startup restore is running, "done" once it has ended.
+startup_option="@persist-startup"
+# "1" once the user was told that @persist-startup-restore was turned on too late.
+startup_late_option="@persist-startup-late"

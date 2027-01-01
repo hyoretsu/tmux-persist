@@ -1,5 +1,22 @@
 #!/usr/bin/env bash
 
+# The same file does the work as a child. tmux waits for this process before it runs the
+# first client's command, so it ends after 55 s at the latest. It must not call tmux: if
+# the first client dies, tmux can hold a call until this process has ended.
+if [ "$1" != "_load" ]; then
+	"$BASH" "${BASH_SOURCE[0]}" _load "$(date +%s)" < /dev/null > /dev/null 2>&1 &
+	child=$!
+	sleep 55 < /dev/null > /dev/null 2>&1 &
+	limit=$!
+	# Without "wait", bash 3.2 prints that the sleep was terminated.
+	trap '{ kill "$limit"; wait "$limit"; } 2>/dev/null' EXIT
+	while kill -0 "$child" && kill -0 "$limit"; do
+		sleep 0.1
+	done 2>/dev/null
+	exit 0
+fi
+LOAD_TIME="$2"
+
 CURRENT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 
 source "$CURRENT_DIR/scripts/target_helpers.sh"
@@ -140,6 +157,35 @@ warn_legacy_options() {
 	fi
 }
 
+# Sets a marker if the condition is empty. Fails if it is not, or on another server. tmux
+# checks and sets in one step, because two loads of one server can be here at once: if the
+# first client dies, tmux reads the config again.
+set_marker_once() { # option condition
+	local condition="#{&&:#{==:#{pid},$SERVER_PID},#{==:$2,}}"
+	call_printed marked "$(tmux if-shell -F "$condition" \
+		"set-option -g $1 1 ; display-message -p persist-marked-$$" 2>/dev/null)"
+}
+
+# With @persist-startup-restore on, restores every saved session, once per server. Only a
+# new server whose socket is called "default" does that.
+restore_at_startup() {
+	local start
+	[[ "${TMUX%,*,*}" == */default ]] || return
+	[ "$(get_tmux_option "$startup_restore_option" "$default_startup_restore")" = "on" ] || return
+	# The server that loaded the config. Another one on this socket loads its own.
+	local SERVER_PID="${TMUX%,*}"
+	SERVER_PID="${SERVER_PID##*,}"
+	start="$(tmux display-message -p "#{start_time}" 2>/dev/null)"
+	[ -n "$start" ] && [ -n "$LOAD_TIME" ] || return   # the age is not known
+	if [ $((LOAD_TIME - start)) -ge 60 ]; then
+		set_marker_once "$startup_late_option" "#{$startup_option}#{$startup_late_option}" &&
+			display_message "tmux-persist: $startup_restore_option applies from the next server start."
+		return
+	fi
+	set_marker_once "$startup_option" "#{$startup_option}" || return
+	"$CURRENT_DIR/scripts/restore.sh" "_server_pid=$SERVER_PID" quiet all
+}
+
 main() {
 	warn_legacy_options
 	# On an unsupported tmux too: the keys then show why nothing is saved or restored.
@@ -154,6 +200,7 @@ main() {
 	read_retention && prune_all_old_backups
 	restore_cutoff >/dev/null
 	restore_existing_sessions_once
+	restore_at_startup
 	return 0
 }
 main

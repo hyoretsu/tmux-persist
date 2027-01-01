@@ -126,6 +126,12 @@
   missing, because the old server was still shutting down, is retried; sessions
   that still don't match their snapshot are reported. See
   [restoring everything at once](docs/restoring_previously_saved_environment.md).
+- Added `@persist-startup-restore`. Set to `on`, it restores every saved session when the
+  tmux server starts, and the first terminal waits for that, for at most 60 seconds. Off
+  by default. See
+  [restore everything when tmux starts](docs/auto_save_and_restore.md#restore-everything-when-tmux-starts).
+- Loading the plugin no longer blocks tmux for more than 60 seconds. Before, tmux could
+  hang for good if the first terminal was closed while the config was loading.
 - `restore.sh all` also restores which window and pane of each session were active.
 - `restore.sh all` skips sessions that were last saved more than
   `@persist-delete-backup-after` days before the most recently saved one, and names them.

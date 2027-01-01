@@ -88,9 +88,9 @@ CREATED_SESSION=""    # "true" if this restore created it
 OLD_PANE=""           # its only pane, which a restored one may replace
 OLD_PANE_SHELL=""     # what ran in it when it was checked
 REPLACED=""           # "true" once that is done
-EXISTING_PANES=""     # the panes that were there before, see pane_at
+EXISTING=""           # the panes and windows that were there before, see pane_at
 CREATED_PANES=""      # the panes that this restore created, newest first
-OWN_WINDOWS=""        # the windows that it created, as "<tab>0 @5": the user can move them
+OWN_WINDOWS=""        # the windows that it created, as "<tab>0 @5", by their saved numbers
 MISSING=0             # number of saved panes that are not there
 WAITED_MS=0           # see wait_to_retry
 LOST=""               # why this restore must leave the session alone from now on
@@ -103,7 +103,7 @@ LAYOUT=""             # file with the prepared layout, see load_snapshot
 
 reset_session() {
 	STATE="" OWN_STATE="" INTERRUPTED="" CREATED_SESSION="" OLD_PANE="" REPLACED=""
-	EXISTING_PANES="" CREATED_PANES="" OWN_WINDOWS="" MISSING=0 WAITED_MS=0
+	EXISTING="" CREATED_PANES="" OWN_WINDOWS="" MISSING=0 WAITED_MS=0
 	LOST="" IDLE="" REFUSED="" NOT_TYPED="" TEXT_LOST=""
 }
 
@@ -326,16 +326,24 @@ may_replace_old_pane() {
 	done
 }
 
-# Called once the first restored pane exists.
+# Called once the first restored pane exists. Without that one, the session would close.
+# The restored windows must keep their numbers, also with renumber-windows. That option is
+# off only during the one call that removes the pane.
 replace_old_pane() {
-	local window pane="$OLD_PANE" unchanged
+	local pane="$OLD_PANE" restored unchanged renumber
+	local -a undo=(-u -t "$TARGET" renumber-windows)
 	owns_session || return
-	window="$(tmux display-message -p -t "$pane" "#{window_index} #{window_id}" 2>/dev/null)"
-	if may_replace_old_pane &&
-		unchanged="#{&&:#{==:#{pane_id},$pane},#{==:#{pane_current_command},$OLD_PANE_SHELL}}" &&
-		[ "$(on_server if-shell -F -t "$pane" "$unchanged" "kill-pane -t $pane ; display-message -p killed" 2>/dev/null)" = "killed" ]; then
-		REPLACED="true"
-		OWN_WINDOWS="$d$window$OWN_WINDOWS"
+	renumber="$(tmux show-options -qv -t "$TARGET" renumber-windows 2>/dev/null)"
+	[ -z "$renumber" ] || undo=(-t "$TARGET" renumber-windows "$renumber")
+	if may_replace_old_pane; then
+		restored="#{==:#{session_id}: #{pane_id} #{?pane_dead,1,0},$TARGET $NEW_PANE 0}"
+		unchanged="#{&&:#{==:#{pane_id},$pane},#{==:#{pane_current_command},$OLD_PANE_SHELL}}"
+		if [ "$(on_server if-shell -F -t "$NEW_PANE" "$restored" "$(tmux_command if-shell -F -t "$pane" "$unchanged" \
+			"$(tmux_command set-option -t "$TARGET" renumber-windows off "$THEN" kill-pane -t "$pane" \
+				"$THEN" set-option "${undo[@]}" "$THEN" display-message -p killed)")" 2>/dev/null)" = "killed" ]; then
+			REPLACED="true"
+			OWN_WINDOWS+="$EXISTING"
+		fi
 	fi
 	OLD_PANE=""
 }
@@ -471,10 +479,12 @@ create_pane() { # window pane title dir
 			OWN_WINDOWS="$d$window $own$OWN_WINDOWS"
 		fi
 	else
-		# In the order of the file, so a pane goes behind the last one of its window.
+		# In the order of the file, so a pane goes behind the last one of its window. The
+		# window is known by its id, because its number can change at any time.
 		own="$(pane_at "$window" "$OWN_WINDOWS")"
-		found="$(tmux list-panes -s -t "$TARGET" -F "#{window_index} #{window_id} #{pane_index} #{pane_id}" 2>/dev/null |
-			awk -v window="$window" -v own="$own" 'own == "" ? $1 == window : $2 == own { found = $2 " " $3 " " $4 } END { print found }')"
+		found="${own:-$(pane_at "$window" "$EXISTING")}"
+		found="$(tmux list-panes -s -t "$TARGET" -F "#{window_id} #{pane_index} #{pane_id}" 2>/dev/null |
+			awk -v window="$found" '$1 == window { found = $0 } END { print found }')"
 		if [ -n "$found" ]; then
 			split_pane $found "${arguments[@]}" || {
 				# Make room, but never in a window that was there before.
@@ -489,6 +499,8 @@ create_pane() { # window pane title dir
 		fi
 		[ -n "$NEW_PANE" ]
 		status=$?
+		# A hook of the user can have moved the window before the mark.
+		[ "$status" -ne 0 ] || on_server set-option -p -t "$NEW_PANE" @persist-pane restored 2>/dev/null
 	fi
 	if [ "$status" -eq 0 ]; then
 		CREATED_PANES="$d$place $NEW_PANE$CREATED_PANES"
@@ -519,7 +531,7 @@ missing_panes() {
 	local type window index rest pane live list
 	live="$d$(tmux list-panes -s -t "$TARGET" -F "#{pane_id}" 2>/dev/null | tr '\n' "$d")"
 	while IFS="$f" read -r type window index rest; do
-		for list in "$EXISTING_PANES" "$CREATED_PANES"; do
+		for list in "$EXISTING" "$CREATED_PANES"; do
 			pane="$(pane_at "$window.$index" "$list")" && [[ "$live" == *"$d$pane$d"* ]] && continue 2
 		done
 		printf '%s\n' "$type$f$window$f$index$f$rest"
@@ -642,7 +654,7 @@ restore_programs() {
 	[ -z "$INTERRUPTED" ] || deadline=$((SECONDS + 3))
 	while IFS="$f" read -r _ window index _ _ _ dir command; do
 		[ -n "$command" ] && ! pane_at "$window.$index" "$CREATED_PANES" >/dev/null &&
-			pane="$(pane_at "$window.$index" "$EXISTING_PANES")" &&
+			pane="$(pane_at "$window.$index" "$EXISTING")" &&
 			process_should_be_restored "$command" && shows_idle_shell "$pane" "$deadline" || continue
 		if command_to_type "$command" "$dir" >/dev/null 2>&1; then
 			IDLE+="${IDLE:+, }$command"
@@ -671,7 +683,8 @@ restore_focus() {
 	active="$(awk -F "$f" '$3 == 1 { print $2; exit }' <<< "$window_lines")"
 	IFS="$f" read -r _ last active _ <<< "$(layout_lines group || echo "$f$last$f$active$f")"
 	for window in $last $active; do
-		own="$(pane_at "$window" "$OWN_WINDOWS")" || own="$window"
+		# The member of a group has the windows of the original, with the same numbers.
+		own="$(pane_at "$window" "$OWN_WINDOWS")" || { [ -z "$OWN_WINDOWS" ] && own="$window"; } || continue
 		on_server select-window -t "$TARGET$own" 2>/dev/null
 	done
 }
@@ -747,7 +760,8 @@ restore_session() { # [session with the snapshot] [original]
 		claim_session || { remove_work_folder; return 0; }
 		run_hook "pre-restore-all"
 		may_replace_old_pane || OLD_PANE=""
-		EXISTING_PANES="$d$(tmux list-panes -s -t "$TARGET" -F "#{window_index}.#{pane_index} #{pane_id}" 2>/dev/null |
+		EXISTING="$d$(tmux list-panes -s -t "$TARGET" -F "#{window_index}.#{pane_index} #{pane_id}
+#{window_index} #{window_id}" 2>/dev/null |
 			\grep -v " $OLD_PANE\$" | tr '\n' "$d")"
 	else
 		create_first_pane "$snapshot_of" || return 0

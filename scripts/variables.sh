@@ -118,7 +118,7 @@ default_save_unnamed="on"
 marks_option="@persist-marks"
 # The age limit for "all" and for automatic restores, see restore_cutoff.
 restore_cutoff_option="@persist-restore-cutoff"
-# "1" once a startup restore has begun.
+# "1" while a startup restore is running, "done" once it has ended.
 startup_option="@persist-startup"
 # "1" once the user was told that @persist-startup-restore was turned on too late.
 startup_late_option="@persist-startup-late"

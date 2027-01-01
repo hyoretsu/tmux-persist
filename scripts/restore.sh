@@ -953,6 +953,12 @@ restore_all_sessions() {
 	done
 }
 
+# From now on, automatic saves no longer wait for a startup restore, see autosave_allowed.
+end_startup_restore() {
+	local condition="#{&&:#{==:#{pid},$SERVER_PID},#{==:#{$startup_option},1}}"
+	tmux if-shell -F "$condition" "set-option -g $startup_option done" 2>/dev/null
+}
+
 # Older versions set this hook to restore the focus once a client attached.
 remove_deferred_focus_hook() {
 	local hook _
@@ -972,6 +978,7 @@ main() {
 	if [ "$RESTORE_ALL" = "true" ]; then
 		done_message="Tmux restore complete (all sessions)!"
 		none_message="No saved tmux-persist sessions found!"
+		trap end_startup_restore EXIT
 		restore_all_sessions
 	else
 		show_output && start_spinner "Restoring..." ""

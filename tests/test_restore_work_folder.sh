@@ -174,10 +174,13 @@ end_case "$label"
 # --- next to a save, which deletes work folders older than an hour ---
 # Older versions packed the folder itself, as ".". When GNU tar unpacks that, the work
 # folder gets its old time. The tar of macOS leaves the time alone, so this does the same
-# there, unless the call names what to unpack.
+# there, unless the call names what to unpack or has the option "m" (--touch).
 cat > "$WORK/time-of-dot" <<EOF
-archive="\$2"
-while [ "\$#" -gt 2 ] && [ "\$1" != -C ]; do shift; done
+case "\$1" in --*) ;; *m*) exit 0 ;; esac
+for option in "\$@"; do
+	case "\$option" in --touch) exit 0 ;; --*) ;; -*m*) exit 0 ;; esac
+done
+while [ "\$#" -gt 2 ] && [ "\$1" != -C ]; do [ ! -f "\$1" ] || archive="\$1"; shift; done
 if [ "\$#" -eq 2 ] && "\$SI_REAL_tar" tzf "\$archive" | /usr/bin/grep -qx '\./'; then
 	"\$SI_REAL_touch" -r "$WORK/made" "\$2"
 fi

@@ -761,5 +761,6 @@ main() {
 	else
 		restore_one_session
 	fi
+	return 0   # also if nobody saw the message
 }
 main

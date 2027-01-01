@@ -528,5 +528,6 @@ main() {
 			fi
 		fi
 	fi
+	return 0   # also if nobody saw the message, or run-shell shows "returned 1"
 }
 main

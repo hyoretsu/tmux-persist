@@ -19,6 +19,22 @@
   restore matching and strategy lookup now fall back to the executable's
   basename, so `claude` (and the other agents) is relaunched and resumed
   instead of left as a bare shell. Bare launches are unaffected.
+- Security: part of a saved command could run as a shell command on restore, e.g.
+  `cmd` in `tail -f 'x;cmd'`. Every word of a saved command is now quoted, and only
+  the text you write after `->` in `@persist-processes` is typed as it is. Commands
+  that can't be typed safely, such as ones with a newline or a tab, are no longer
+  restored. See [how a saved command is typed](docs/restoring_programs.md#typed).
+- Security: `#(cmd)` in the name of a directory, window or program, or in a pane
+  title, could run on restore, and so could a tmux command in a damaged snapshot.
+- Session names, window names, pane titles and directories with a `#`, a backslash,
+  a `;` at the end or a `-` at the start are now restored exactly. Before, the name
+  changed or the pane opened in your home directory.
+- Grouped sessions are saved with the oldest one as the original, also when their
+  tmux ids have a different number of digits. Before, panes could be lost.
+- The `pgrep` save strategy saves the arguments of a command on Linux too. Before,
+  only its name was saved.
+- An inline strategy can have text after `*`, as in `"ssh->autossh * && date"`.
+  Before, the `*` was replaced by file names.
 - Security: with auto-restore on (the default), a session's name could run as a
   shell command when the session was created or restored. Names are now only ever
   treated as data, and sessions named `all` or `quiet`, or with spaces in the

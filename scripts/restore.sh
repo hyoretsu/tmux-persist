@@ -277,7 +277,7 @@ started_as_plain_shell() { # start-command default-command
 # seconds of a session: some prompts keep one.
 # Nothing may happen between this and the removal.
 may_replace_old_pane() {
-	local terminal pid alone now age id created shared shell default_shell start_command default_command
+	local terminal pid alone now age id created window shell default_shell start_command default_command
 	local others panes seen deadline=$((SECONDS + 3))
 	[ -n "$OLD_PANE" ] || return
 	read -r terminal pid <<< "$(pane_terminal "$OLD_PANE")"
@@ -285,18 +285,22 @@ may_replace_old_pane() {
 		runs_nothing_else "$terminal" "$pid"
 		alone=$?
 		now="$(date +%s)"
+		# Not with display-message: without the pane, #{session_created} ends the server of
+		# tmux 3.2a.
 		{
-			read -r id created shared
+			read -r id created window
 			IFS= read -r shell
 			IFS= read -r default_shell
 			IFS= read -r start_command
 			IFS= read -r default_command
-		} <<< "$(tmux display-message -p -t "$OLD_PANE" "#{pane_id} #{session_created} #{session_grouped}#{window_linked}
+		} <<< "$(tmux list-panes -s -t "$TARGET" -f "#{==:#{pane_id},$OLD_PANE}" -F "#{pane_id} #{session_created} #{window_id}
 #{pane_current_command}
 #{default-shell}
 #{pane_start_command}
 #{default-command}" 2>/dev/null)"
-		[ "$id" = "$OLD_PANE" ] && [ "$shared" = "00" ] || return
+		[ "$id" = "$OLD_PANE" ] || return
+		# Not with #{window_linked}: tmux 3.2a also prints 1 while the session's hook runs.
+		[ "$(tmux list-windows -a -F "#{window_id}" 2>/dev/null | \grep -cx "$window")" = 1 ] || return
 		started_as_plain_shell "$start_command" "$default_command" || return
 		age=$((now - created))
 		[ "$RESTORE_ORIGIN" = "hook" ] || { [ "$age" -ge 0 ] && [ "$age" -lt 60 ]; } || return

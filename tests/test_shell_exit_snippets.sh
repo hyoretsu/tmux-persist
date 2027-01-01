@@ -49,6 +49,7 @@ new_own other 80; other="$id"
 wait_for_own "$other" 80
 
 closed() { ! name_of "$1" > /dev/null; }
+shows_something() { tmuxp capture-pane -p -t "$1:" | \grep -q '[^[:space:]]'; }
 # Starts an interactive shell with a snippet in session <name>, leaves it, and expects
 # that only this session is saved.
 check_exit() { # label session shell-command client-session|none exit|C-d
@@ -56,7 +57,10 @@ check_exit() { # label session shell-command client-session|none exit|C-d
 	empty_persist_dir
 	id="$(tmuxp new-session -d -P -F '#{session_id}' -x 80 -y 24 -s "$name" "exec $3")"
 	[ "$4" = none ] || attach_control_client "$4"
-	tmuxp send-keys -t "$id:" "echo OWN_81" Enter
+	# What is typed before the prompt is there leaves a blank line. The save then takes all
+	# above the last prompt for more prompts, which the numbers prevent as well.
+	poll_until 10 shows_something "$id"
+	tmuxp send-keys -t "$id:" "seq 1 5; echo OWN_81" Enter
 	poll_until 10 has_line "$id:" OWN_81
 	if [ "$5" = exit ]; then
 		tmuxp send-keys -t "$id:" exit Enter
@@ -70,12 +74,15 @@ check_exit() { # label session shell-command client-session|none exit|C-d
 	assert_eq "$(markers)" "OWN_81 " "$label: its own text"
 	[ "$4" = none ] || detach_clients
 }
-bash_with() { echo "env PS1='> ' bash --rcfile '$1' -i"; }
+# Without a history file: bash would cut the one of the person who runs this to 500 lines.
+bash_with() { echo "env PS1='> ' HISTFILE= bash --rcfile '$1' -i"; }
 check_exit "bash, exit, client elsewhere" all "$(bash_with "$RUN_DIR/sh")" other exit
 check_exit "bash, Ctrl-d, no client"      all "$(bash_with "$RUN_DIR/sh")" none C-d
+# -d: without the global startup files, which can ask a question
+zsh_with="env ZDOTDIR='$RUN_DIR/zsh' HISTFILE= zsh -d -i"
 if type -P zsh > /dev/null; then
-	check_exit "zsh, exit, client elsewhere" all "env ZDOTDIR='$RUN_DIR/zsh' zsh -i" other exit
-	check_exit "zsh, Ctrl-d, no client"      all "env ZDOTDIR='$RUN_DIR/zsh' zsh -i" none C-d
+	check_exit "zsh, exit, client elsewhere" all "$zsh_with" other exit
+	check_exit "zsh, Ctrl-d, no client"      all "$zsh_with" none C-d
 elif [ -n "$CI" ]; then
 	_ko "zsh is installed"
 else

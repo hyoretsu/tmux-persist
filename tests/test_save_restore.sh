@@ -21,8 +21,8 @@ assert_contains     "$alpha_txt" "AAA_MARK" "alpha restored its own content (cap
 assert_not_contains "$alpha_txt" "BBB_MARK" "alpha did not get beta's content"
 
 # beta was never recreated/restored by restoring alpha
-assert_no_file "$TEST_PERSIST_DIR/save"    "save staging removed"
-assert_no_file "$TEST_PERSIST_DIR/restore" "restore staging removed"
+assert_eq "$(find "$TEST_PERSIST_DIR" -name save -o -name ".save.*")" "" "save staging removed"
+assert_eq "$(find "$TEST_PERSIST_DIR" -name restore -o -name ".restore.*")" "" "restore staging removed"
 
 # --- manual save targets only the given session ---
 make_session gamma GGG_MARK

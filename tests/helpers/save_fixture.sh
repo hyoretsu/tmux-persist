@@ -234,7 +234,7 @@ state_of()  { tmuxp show-options -qv -t "$1:" @persist-session; } # session
 
 # --- snapshots ---
 
-session_snapshots() { ( cd "$DIR" && ls 2>/dev/null | grep -E "^$1_[0-9]{8}T[0-9]{6}\.(tgz|txt)$" ); } # session
+session_snapshots() { ( cd "$DIR" && ls -A 2>/dev/null | grep -E "^$1_[0-9]{8}T[0-9]{6}\.(tgz|txt)$" ); } # session
 all_files() { ( cd "$DIR" && ls -A ); }
 contents_file() { echo "${1%.*}_pane_contents.tgz"; } # snapshot file
 # The snapshot file, and its contents file in the separate format.
@@ -283,7 +283,7 @@ snapshot_fault() { # file session
 	[ "$got" = "$want" ] || { echo "content files: $got"; return; }
 	while IFS=$'\t' read -r pane marker _; do
 		file="$folder/pane_contents/pane-$2:$pane"
-		[ "$(grep -o 'OWN_[A-Za-z0-9_-]*' "$file" | sort -u)" = "$marker" ] || { echo "text of $pane: $(head -3 "$file")"; return; }
+		[ "$(grep -o 'OWN_[A-Za-z0-9_.-]*' "$file" | sort -u)" = "$marker" ] || { echo "text of $pane: $(head -3 "$file")"; return; }
 	done < "$expected.panes"
 }
 assert_complete() { # file session label
@@ -335,6 +335,11 @@ damage_snapshot() { # snapshot name
 	cat "$WORK/cut" > "$file"
 }
 age_snapshot() { local IFS=$'\n'; touch_seconds_ago "$2" $(files_of "$1"); } # snapshot name, seconds
+# Sessions whose file names begin like a snapshot of alpha, or like a work folder. tmux
+# 3.2 turns the dot into "_", later versions keep it.
+CONFUSING_NAMES="alpha_20000101T000000.x alpha_20990101T000000.x alpha_20000101T000000.tgz alpha_20000101T000000.txt .save.x"
+# Lets make_snapshot and snapshot_fault use the panes of another session for this one.
+borrow_panes() { local name; for name in panes windows; do cp "$WORK/expected/$1.$name" "$WORK/expected/$2.$name"; done; } # from to
 delete_snapshot() { check_folders; local IFS=$'\n'; rm -f $(files_of "$1"); } # snapshot name
 # As the user's own job does it: by rename, and with another hash.
 point_last() { # session snapshot-name

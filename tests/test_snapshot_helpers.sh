@@ -127,6 +127,32 @@ for format in together separate; do
 	si_check "automatic save that may not save ($FORMAT)"
 	set_state alpha ""
 
+	# --- repair next to sessions whose files look like snapshots of alpha ---
+	for other in $CONFUSING_NAMES; do
+		label="repair next to $other ($FORMAT)"
+		borrow_panes alpha "$other"
+		for own in none older; do
+			new_case
+			make_snapshot "$other" 20200103T000000 text; theirs="$made"
+			point_last "$other" "$theirs"
+			result="|1"
+			if [ "$own" = older ]; then make_snapshot alpha 20200101T000000 text; result="$made|0"; fi
+			before="$(everything)"
+			point_last alpha "alpha_20200105T000000.${theirs##*.}"
+			assert_eq "$(helper snapshot_last alpha)" "$result" "$label: finds only alpha's own ($own)"
+			assert_eq "$(last_of alpha)" "${result%|*}" "$label: the link never names another session's ($own)"
+			assert_eq "$(everything | grep -v '^alpha_last')" "$before" "$label: nothing else changes ($own)"
+		done
+		new_case
+		make_snapshot alpha 20200109T000000 text
+		make_snapshot "$other" 20200101T000000 text
+		make_snapshot "$other" 20200102T000000 text; theirs="$made"
+		point_last "$other" "${theirs/0102T/0103T}"
+		assert_eq "$(helper snapshot_last "$other")" "$theirs|0" "$label: its own repair finds its newest"
+		assert_eq "$(last_of "$other")" "$theirs" "$label: its link names it"
+		si_check "$label"
+	done
+
 	# --- a repair overtaken by someone who sets the link ---
 	tmuxp set -g @persist-max-snapshots 1
 	for moment in 'after:tar *20200102T000000*' 'after:touch -c*20200102T000000*'; do
@@ -215,6 +241,31 @@ for format in together separate; do
 	changed="$(comm -23 <(echo "$before" | sort) <(checksums "$DIR"/alpha_2* | sort))"
 	assert_eq "$changed" "" "user script ($FORMAT): no published file changes"
 	si_check "user script ($FORMAT)"
+done
+
+# --- saves of live sessions with such names ---
+for other in $CONFUSING_NAMES; do
+	created="$(tmuxp new-session -d -P -F '#{session_id} #{session_name}' -s "$other" "exec sleep 60")"
+	tmuxp kill-session -t "${created%% *}:"
+	[ "${created#* }" = "$other" ] || { echo "  skip - this tmux does not keep the name $other"; continue; }
+	label="save of $other"
+	new_case alpha
+	make_snapshot alpha 20200101T000000 text; point_last alpha "$made"
+	before="$(everything)"
+	fixture_session "$other"
+	run A "$SAVE" quiet "$other"
+	assert_last_complete "$other" "$label: complete"
+	first="$(last_of "$other")"
+	next_second
+	new_word more
+	say "$other:0.0" "$word"
+	run A "$SAVE" quiet "$other"
+	assert_contains "$(last_text "$other")" "$word" "$label: the next one is the latest"
+	assert_last_complete "$other" "$label: and is complete"
+	assert_file "$DIR/$first" "$label: the first one stays"
+	assert_eq "$(everything | grep -E '^alpha_(last|20200101)')" "$before" "$label: alpha's files don't change"
+	tmuxp kill-session -t "$other:"
+	si_check "$label"
 done
 
 sourced="$(TMUX="$PLUGIN_TMUX" bash -uc 'CURRENT_DIR="$1"; source "$1/variables.sh"; source "$1/helpers.sh"

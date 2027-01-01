@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Snapshot retention: age window, max-snapshots cap, full expiry of stale
-# sessions, the "a" vs "a_b" collision, and pane-contents companion removal.
+# Snapshot retention: age window, max-snapshots cap, a latest snapshot that is past
+# the age, the "a" vs "a_b" collision, and pane-contents companion removal.
 
 source "$(dirname "$0")/helpers/test_helpers.sh"
 setup
@@ -20,26 +20,26 @@ assert_no_file "$TEST_PERSIST_DIR/aged_20260601T120000.tgz" "age: old snapshot e
 assert_file    "$TEST_PERSIST_DIR/aged_20260620T120000.tgz" "age: recent snapshot kept"
 assert_file    "$TEST_PERSIST_DIR/aged_last"                "age: last pointer kept"
 
-# --- full expiry: every snapshot too old -> last pointer dropped too ---
+# --- every snapshot too old: the latest stays, with its last pointer ---
 snap stale 20260601T120000 30
 ln -sf "stale_20260601T120000.tgz" "$TEST_PERSIST_DIR/stale_last"
 prune
-assert_no_file "$TEST_PERSIST_DIR/stale_20260601T120000.tgz" "expiry: stale snapshot erased"
-assert_no_file "$TEST_PERSIST_DIR/stale_last"                "expiry: dangling last pointer removed"
+assert_file "$TEST_PERSIST_DIR/stale_20260601T120000.tgz" "expiry: latest snapshot kept"
+assert_file "$TEST_PERSIST_DIR/stale_last"                "expiry: last pointer kept"
 
 # --- collision: pruning "a" must not affect "a_b" ---
 snap a   20260601T120000 30        # a is fully stale
 ln -sf "a_20260601T120000.tgz" "$TEST_PERSIST_DIR/a_last"
-snap a_b 20260620T120000           # a_b is fresh
+snap a_b 20260620T120000 30        # so is a_b
 ln -sf "a_b_20260620T120000.tgz" "$TEST_PERSIST_DIR/a_b_last"
 prune
-assert_no_file "$TEST_PERSIST_DIR/a_20260601T120000.tgz"   "collision: a erased"
-assert_file    "$TEST_PERSIST_DIR/a_b_20260620T120000.tgz" "collision: a_b untouched by pruning a"
+assert_file    "$TEST_PERSIST_DIR/a_20260601T120000.tgz"   "collision: latest of a kept"
+assert_file    "$TEST_PERSIST_DIR/a_b_20260620T120000.tgz" "collision: latest of a_b untouched by pruning a"
 assert_file    "$TEST_PERSIST_DIR/a_b_last"                "collision: a_b last pointer kept"
 
-# --- max-snapshots cap: keep only the newest N (all recent) ---
+# --- max-snapshots cap: keep only the newest N (none younger than an hour) ---
 for ts in 20260613 20260614 20260615 20260616 20260617 20260618 20260619 20260620; do
-	snap capped "${ts}T120000"
+	snap capped "${ts}T120000" 1
 done
 ln -sf "capped_20260620T120000.tgz" "$TEST_PERSIST_DIR/capped_last"
 tmuxp set -g @persist-max-snapshots 3
@@ -54,6 +54,8 @@ tmuxp set -g @persist-max-snapshots 0
 sep() { # timestamp
 	: > "$TEST_PERSIST_DIR/proj_${1}.txt"
 	: > "$TEST_PERSIST_DIR/proj_${1}_pane_contents.tgz"
+	touch_days_ago 1 "$TEST_PERSIST_DIR/proj_${1}.txt"
+	touch_days_ago 1 "$TEST_PERSIST_DIR/proj_${1}_pane_contents.tgz"
 }
 sep 20260619T120000
 sep 20260620T120000

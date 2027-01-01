@@ -76,7 +76,7 @@ _kill_test_server_and_wait() {
 }
 
 setup() {
-	TEST_PERSIST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/persist-test.XXXXXX")"
+	TEST_PERSIST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/persist-test.XXXXXX")" || exit 1
 	_kill_test_server_and_wait
 	# Fresh server that does NOT load the user's tmux config.
 	tmuxp -f /dev/null new-session -d -s _bootstrap

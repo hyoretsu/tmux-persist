@@ -6,6 +6,10 @@ source "$CURRENT_DIR/variables.sh"
 source "$CURRENT_DIR/helpers.sh"
 source "$CURRENT_DIR/process_restore_helpers.sh"
 source "$CURRENT_DIR/spinner_helpers.sh"
+source "$CURRENT_DIR/state_helpers.sh"
+
+# A hook of a save can start a restore. That work folder is not this one's.
+unset PERSIST_STAGING
 
 # delimiter
 d=$'\t'
@@ -386,7 +390,7 @@ detect_if_restoring_from_scratch() {
 # Restore pane contents whenever the extracted snapshot actually carries any -
 # independent of the current capture option, so old snapshots still restore.
 detect_if_restoring_pane_contents() {
-	if [ -n "$(find "$(persist_dir)/restore/pane_contents" -type f -print 2>/dev/null | head -1)" ]; then
+	if [ -n "$(find "$PERSIST_STAGING/pane_contents" -type f -print 2>/dev/null | head -1)" ]; then
 		cache_tmux_default_command
 		restore_pane_contents_true
 	fi
@@ -394,13 +398,17 @@ detect_if_restoring_pane_contents() {
 
 # functions called from main (ordered)
 
-# Unpacks a snapshot. A window or pane number becomes part of a tmux target, where
-# "0;" would start another command, so lines with anything but a number are dropped.
+# Unpacks a snapshot into this restore's work folder. Its path stays the same when "all"
+# tries a session again, because a pane may still be about to read its text from there.
+#
+# A window or pane number becomes part of a tmux target, where "0;" would start another
+# command, so lines with anything but a number are dropped.
 # tmux-resurrect before 2021-08 had the window flags (":*") where the pane number is.
 # tmux 1.9 wrote a space for a window without flags.
 load_snapshot() { # session
-	snapshot_extract "$1"
-	RESTORE_LAYOUT_FILE="$(snapshot_layout_file "restore")"
+	if [ -n "$PERSIST_STAGING" ]; then staging_empty; else staging_create restore; fi &&
+		snapshot_extract "$1"
+	RESTORE_LAYOUT_FILE="$PERSIST_STAGING/layout"
 	[ -f "$RESTORE_LAYOUT_FILE" ] || return
 	local layout="$(LC_ALL=C awk -F'\t' '
 		/^(pane|window)/ && $3 !~ /^[0-9]+$/ { next }
@@ -504,7 +512,8 @@ restore_active_and_alternate_windows() {
 # has been recreated. Doing it after 'restore_all_panes' also seems to fix fish
 # shell users' restore problems.
 cleanup_restored_pane_contents() {
-	rm -rf "$(persist_dir)/restore"
+	rm -rf "$PERSIST_STAGING"
+	unset PERSIST_STAGING
 }
 
 show_output() {
@@ -727,8 +736,7 @@ restore_focus_for_all_saved_sessions() {
 		[ -n "$session" ] || continue
 		snapshot_valid "$session" || continue
 		RESTORE_SESSION="$session"
-		load_snapshot "$session"
-		[ -f "$RESTORE_LAYOUT_FILE" ] || continue
+		load_snapshot "$session" || { cleanup_restored_pane_contents; continue; }
 		restore_active_pane_for_each_window
 		restore_active_and_alternate_windows_for_all_grouped_sessions
 		restore_active_and_alternate_windows

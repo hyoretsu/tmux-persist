@@ -29,14 +29,15 @@ last detach or manual save).
 To save *at the moment of* `Ctrl-d`, save from the shell just before it exits,
 while the pane is still alive. This only saves; it does not change what `Ctrl-d`
 does. Add the snippet for your shell to its rc file. `@persist-save-script-path`
-is set by the plugin, so you never hardcode the path.
+is set by the plugin, so you never hardcode the path. What follows `--`
+is always read as a session name, even if it is `all` or `quiet`.
 
 bash, ksh, dash, POSIX `sh` — `trap … EXIT` (`~/.bashrc`, `~/.kshrc`, `$ENV`):
 
     if [ -n "$TMUX" ]; then
       _persist_save_on_exit() {
         script="$(tmux show-option -gqv @persist-save-script-path)"
-        [ -n "$script" ] && "$script" quiet "$(tmux display-message -p '#{client_session}')" >/dev/null 2>&1
+        [ -n "$script" ] && "$script" quiet -- "$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}')" >/dev/null 2>&1
       }
       trap _persist_save_on_exit EXIT
     fi
@@ -46,7 +47,7 @@ zsh (`~/.zshrc`) — uses the `zshexit` hook:
     if [ -n "$TMUX" ]; then
       zshexit() {
         local script; script="$(tmux show-option -gqv @persist-save-script-path)"
-        [ -n "$script" ] && "$script" quiet "$(tmux display-message -p '#{client_session}')" >/dev/null 2>&1
+        [ -n "$script" ] && "$script" quiet -- "$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}')" >/dev/null 2>&1
       }
     fi
 
@@ -55,7 +56,7 @@ fish (`~/.config/fish/config.fish`) — uses the `fish_exit` event:
     if set -q TMUX
       function __persist_save_on_exit --on-event fish_exit
         set -l script (tmux show-option -gqv @persist-save-script-path)
-        test -n "$script"; and "$script" quiet (tmux display-message -p '#{client_session}') >/dev/null 2>&1
+        test -n "$script"; and "$script" quiet -- (tmux display-message -p -t "$TMUX_PANE" '#{session_name}') >/dev/null 2>&1
       end
     end
 

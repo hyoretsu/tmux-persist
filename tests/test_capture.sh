@@ -37,148 +37,286 @@ empty_out="$(printf '%s\n' "   ${esc}[0m
    " | strip_trailing_blank_lines)"
 assert_eq "$empty_out" "" "all-blank input yields empty output"
 
-# strip_trailing_prompt: also drops the trailing idle prompt so a restored shell
-# does not duplicate it. Mirrors a starship 2-line prompt (blank separator from
-# add_newline + box top + input line) sitting below the last real output.
-star="real-output
-hello
+# --- strip_trailing_prompt ---
+#
+# The last line with text is the line of the cursor: save.sh only calls the function if
+# that is so. This line is a prompt and goes. Every other line is output until the
+# opposite is proven. In the worst case a prompt stays, but never is output lost.
 
-${esc}[34m╭─ /tmp ─╮${esc}[0m
-${esc}[34m╰─ ─╯${esc}[0m"
-star_out="$(printf '%s\n' "$star" | strip_trailing_prompt)"
-assert_eq       "$(printf '%s\n' "$star_out" | tail -1)" "hello" "starship prompt block dropped (down to last output)"
-assert_contains "$star_out" "real-output" "history above the prompt kept"
-assert_not_contains "$star_out" "╭─" "prompt box top removed"
-assert_not_contains "$star_out" "╰─" "prompt input line removed"
+# As it looks on screen: no escapes, spaces at the end, or blank lines at the end.
+plain() { LC_ALL=C sed "s/${esc}\[[0-9;?]*[ -\/]*[@-~]//g; s/[[:space:]]*\$//"; }
+stripped() { echo "$(printf '%s\n' "$1" | strip_trailing_prompt | plain)"; }
+without_last_line() { echo "$(printf '%s\n' "$1" | sed '$d' | plain)"; }
 
-# one-line prompt with an add_newline blank separator
-oneline="last-cmd-output
+# Everything above the line of the cursor must still be there.
+only_cursor_line_goes() { # capture label
+	assert_eq "$(stripped "$1")" "$(without_last_line "$1")" "$2"
+}
 
-${esc}[36m\$ ${esc}[0m"
-oneline_out="$(printf '%s\n' "$oneline" | strip_trailing_prompt)"
-assert_eq "$(printf '%s\n' "$oneline_out" | tail -1)" "last-cmd-output" "one-line prompt + add_newline dropped"
+# Rows marked (guard) also pass without the fix. They are for fixes that go too far.
 
-# one-line prompt with NO blank separator: only the input line is dropped (the
-# preceding real output is preserved, never trimmed past it)
-nosep="keep-me-1
+# what zsh, Starship and Powerlevel10k really draw after one command
+only_cursor_line_goes "   "$'
+% echo MARK_ONE
+MARK_ONE
+% ' "capture of zsh: output of the only command stays"
+only_cursor_line_goes $'
+
+\e[1m\e[36mrepo\e[0m on \e[1m\e[35m\xee\x82\xa0 master\e[0m
+\e[1m\e[32m❯\e[0m echo MARK_ONE
+MARK_ONE
+
+\e[1m\e[36mrepo\e[0m on \e[1m\e[35m\xee\x82\xa0 master\e[0m
+\e[1m\e[32m❯\e[0m ' "capture of Starship: all but the line of the cursor stays"
+only_cursor_line_goes $'
+\e[38;5;242m╭─\e[38;5;31m\e[48;5;238m \xef\x81\xbc \e[1m\e[38;5;39m~\e[0m\e[38;5;31m\e[48;5;238m/\e[1m\e[38;5;39mrepo\e[0m \e[38;5;238m\xee\x82\xb2\e[38;5;70m\e[48;5;238m ✔ \e[38;5;242m\e[49m─╮
+╰─\e[39m echo MARK_ONE                                         \e[38;5;242m─╯
+\e[39mMARK_ONE
+
+\e[38;5;242m╭─\e[38;5;31m\e[48;5;238m \xef\x81\xbc \e[1m\e[38;5;39m~\e[0m\e[38;5;31m\e[48;5;238m/\e[1m\e[38;5;39mrepo\e[0m \e[38;5;238m\xee\x82\xb2\e[38;5;70m\e[48;5;238m ✔ \e[38;5;242m\e[49m─╮
+╰─\e[39m                                                       \e[38;5;242m─╯' \
+	"capture of Powerlevel10k: all but the line of the cursor stays"
+
+# output that is short, or repeats itself
+only_cursor_line_goes '
+$ seq 3
+1
+2
+3
+$ ' "seq 3 under a blank line"
+only_cursor_line_goes '$ seq 3
+1
+2
+3
+$ ' "seq 3 on the first line"
+only_cursor_line_goes '$ seq 9 | tail -5
+5
+6
+7
+8
+9
+$ ' "numbers, more lines than a prompt has"
+only_cursor_line_goes '
+$ yes | head -2
+y
+y
+$ ' "yes | head"
+only_cursor_line_goes '
+a
+b
+$ yes | head -4
+y
+y
+y
+y
+$ ' "yes | head, longer (guard)"
+only_cursor_line_goes 'notes.txt
+$ ls
+notes.txt
+$ ls
+notes.txt
+$ ' "ls twice"
+only_cursor_line_goes '
+$ tail -2 log
+10:00:01 ok 12
+10:00:02 ok 15
+$ ' "log with times"
+only_cursor_line_goes '$ cat table
++----+----+
+| 10 | 20 |
++----+----+
+| 30 | 40 |
++----+----+
+$ ' "table"
+only_cursor_line_goes '$ load
+[#  ] 33%
+[## ] 66%
+[###] 100%
+$ ' "progress lines"
+only_cursor_line_goes '$ load
+ 33%
+ 66%
+100%
+$ ' "progress in numbers only"
+only_cursor_line_goes '$ count
+Total: 5
+
+Total: 7
+$ ' "two similar lines with a blank one between them"
+only_cursor_line_goes '$ date
+12:00
+
+12:01
+
+$ ' "two times with a blank line between them"
+only_cursor_line_goes '$ draw
+──────
+│ ✔ │
+──────
+$ ' "output without any ASCII letter"
+only_cursor_line_goes '$ make
+Done.
+$
+$ make
+Done.
+$ ' "the same output above two empty prompts"
+
+# an empty command line is a command line too: nobody can tell it from a prompt that an
+# earlier version left behind
+only_cursor_line_goes '$ echo hi
+hi
+$
+$
+$
+$ ' "empty command lines, one-line prompt"
+only_cursor_line_goes 'real-output
+
+╭─ /tmp ✔ 14:15:48 ─╮
+╰─ ─╯
+╭─ /tmp ✔ 14:16:24 ─╮
+╰─ ─╯
+╭─ /tmp ✔ 15:17:22 ─╮
+╰─ ─╯' "empty command lines, two-line prompt"
+only_cursor_line_goes '╭─ a 14:15:48 ─╮
+╰─ ─╯
+
+╭─ a 15:30:01 ─╮
+╰─ ❯ ─╯' "empty command line on top of the capture"
+
+# commands without output
+only_cursor_line_goes 'Videos
+
+╭─ ~ system 16:14:49 ─╮
+╰─ ❯ touch a.txt
+
+╭─ ~ system 16:15:04 ─╮
+╰─ ❯ rm a.txt
+
+╭─ ~ system 16:15:06 ─╮
+╰─ ❯ ' "commands without output"
+
+# one-line prompts
+only_cursor_line_goes "keep-me-1
 keep-me-2
-${esc}[36m\$ ${esc}[0m"
-nosep_out="$(printf '%s\n' "$nosep" | strip_trailing_prompt)"
-assert_eq       "$(printf '%s\n' "$nosep_out" | tail -1)" "keep-me-2" "no-separator prompt: only input line dropped"
-assert_contains "$nosep_out" "keep-me-1" "no-separator prompt: earlier output kept"
 
-# an accumulated STACK of empty prompts (each save/restore cycle piled one on)
-# collapses entirely - down to the real output above it. The box top carries a
-# volatile clock, so the lines are not byte-identical; matching is structural.
-stack="real-output
-
-${esc}[34m╭─ /tmp ✔ 14:15:48 ─╮${esc}[0m
-${esc}[34m╰─ ─╯${esc}[0m
-${esc}[34m╭─ /tmp ✔ 14:16:24 ─╮${esc}[0m
-${esc}[34m╰─ ─╯${esc}[0m
-${esc}[34m╭─ /tmp ✔ 15:17:22 ─╮${esc}[0m
-${esc}[34m╰─ ─╯${esc}[0m"
-stack_out="$(printf '%s\n' "$stack" | strip_trailing_prompt)"
-assert_eq       "$(printf '%s\n' "$stack_out" | tail -1)" "real-output" "prompt stack collapses to last real output"
-assert_not_contains "$stack_out" "╭─" "no stacked prompt box survives"
-
-# a whole capture that is nothing but a prompt stack collapses to empty
-allstack="${esc}[34m╭─ a 14:15:48 ─╮${esc}[0m
-${esc}[34m╰─ ─╯${esc}[0m
-${esc}[34m╭─ a 14:16:24 ─╮${esc}[0m
-${esc}[34m╰─ ─╯${esc}[0m"
-assert_eq "$(printf '%s\n' "$allstack" | strip_trailing_prompt)" "" "all-prompt capture yields empty"
-
-# the real post-restore shape: a cat-restored stack arrives as scrollback (so it
-# is *above* the live prompt, separated by the add_newline blank). The whole thing
-# must still collapse, else the stack is immortal across save/restore cycles.
-embedded="${esc}[34m╭─ a 14:15:48 ─╮${esc}[0m
-${esc}[34m╰─ ─╯${esc}[0m
-${esc}[34m╭─ a 14:16:24 ─╮${esc}[0m
-${esc}[34m╰─ ─╯${esc}[0m
-
-${esc}[34m╭─ a 15:30:01 ─╮${esc}[0m
-${esc}[34m╰─ ❯ ─╯${esc}[0m"
-assert_eq "$(printf '%s\n' "$embedded" | strip_trailing_prompt)" "" "cat-restored stack below the live prompt also collapses"
-
-# real output must NOT be trimmed just because it is several non-blank lines
-# running up to the prompt (no blank separator): only the cursor line goes.
-longout="out-1
+${esc}[36m\$ ${esc}[0m" "one-line prompt below a blank line (guard)"
+only_cursor_line_goes "keep-me-1
+keep-me-2
+${esc}[36m\$ ${esc}[0m" "one-line prompt right below output (guard)"
+only_cursor_line_goes "out-1
 out-2
 out-3
 out-4
 out-5
-${esc}[36m\$ ${esc}[0m"
-longout_out="$(printf '%s\n' "$longout" | strip_trailing_prompt)"
-assert_contains "$longout_out" "out-1" "long output: first line kept"
-assert_eq       "$(printf '%s\n' "$longout_out" | tail -1)" "out-5" "long output: only cursor line dropped"
+${esc}[36m\$ ${esc}[0m" "one-line prompt below many lines (guard)"
 
-# Ctrl-d/EOF: bash prints "exit" below the prompt as it leaves. The trailing
-# prompt + that line must go, keeping the real work above.
-eof="realwork-out
+# Typed, but not entered: part of the line of the cursor, so it goes with it. Nothing
+# tells where the prompt ends, and it never ran. What was entered above it stays.
+assert_eq "$(stripped '$ echo hi
+hi
+$ typed, not entered')" '$ echo hi
+hi' "text that was not entered goes with its prompt (guard)"
+only_cursor_line_goes '$ ls
+$ ls
+$ ls' "the same text was entered before"
+only_cursor_line_goes '$ for i in 1 2; do
+> echo $i
+> ' "a command that is not complete: the entered lines stay (guard)"
 
-${esc}[34m╭─ box ─╮${esc}[0m
-${esc}[34m╰─ ❯ ${esc}[0m
-exit"
-assert_eq "$(printf '%s\n' "$eof" | strip_trailing_prompt | grep . | tail -1)" "realwork-out" "EOF prompt + bash 'exit' line dropped"
+# one blank line below what stays, and nothing at all if nothing stays
+assert_eq "$(printf 'kept-line\n$ \n' | strip_trailing_prompt | wc -l | tr -d ' ')" "2" "one blank line below what stays (guard)"
+assert_eq "$(printf '\n$ \n' | strip_trailing_prompt | wc -c | tr -d ' ')" "0" "only a prompt: nothing is saved (guard)"
+assert_eq "$(printf '\n  \n' | strip_trailing_prompt | wc -c | tr -d ' ')" "0" "only blank lines: nothing is saved (guard)"
 
-# EOF on top of an existing stack: the extra "exit" line shifts the bottom block,
-# but phase B still collapses the periodic stack underneath.
-eofstack="real-output
+# --- save and restore cycles ---
+#
+# A restored pane shows the saved text, and below it what a new shell draws.
+restored_and_saved() { # what the new shell shows, up to the line of the cursor
+	text="$(printf '%s%s\n' "$text" "$1" | strip_trailing_prompt; echo x)"
+	text="${text%x}"
+}
+seen() { echo "$(printf '%s' "$text" | plain)"; }
 
-${esc}[34m╭─ a 14:00 ─╮${esc}[0m
-${esc}[34m╰─ ─╯${esc}[0m
-${esc}[34m╭─ a 14:01 ─╮${esc}[0m
-${esc}[34m╰─ ─╯${esc}[0m
+# The first save may leave the upper lines of the prompt, and no later one may add to them.
+# "first save" also passes without the fix for one line, for two lines without a blank one
+# above them, and for the clock that moves the spaces.
+stays_the_same() { # label history prompt...
+	local label="$1" history="$2" first prompt cycle=1 wrong=""; shift 2
+	text="$history"$'\n'
+	restored_and_saved "$1"; first="$(seen)"
+	assert_eq "$first" "$(without_last_line "$history"$'\n'"$1")" "$label: first save"
+	for prompt in "$@" "$@"; do
+		cycle=$((cycle + 1))
+		restored_and_saved "$prompt"
+		[ "$(seen)" = "$first" ] || wrong="$wrong $cycle"
+	done
+	assert_eq "$wrong" "" "$label: cycles that changed the text (guard)"
+}
+history='$ echo out
+out'
+stays_the_same "cycles, one line" "$history" '$ ' '$ ' '$ '
+stays_the_same "cycles, one line below a blank one" "$history" $'\n$ ' $'\n$ ' $'\n$ '
+stays_the_same "cycles, one line with a clock on the right" "$history" \
+	'~ %            9:59:59' '~ %           10:00:00' '~ %           10:00:07'
+stays_the_same "cycles, two lines" "$history" $'~/repo master\n❯ ' $'~/repo master\n❯ ' $'~/repo master\n❯ '
+stays_the_same "cycles, two lines below a blank one" "$history" $'\n~/repo master\n❯ ' $'\n~/repo master\n❯ '
+stays_the_same "cycles, two lines with a right side and a clock" "$history" \
+	$'\n╭─ ~/repo ────── 9:59:59 ─╮\n╰─ ❯                     ─╯' \
+	$'\n╭─ ~/repo ───── 10:00:00 ─╮\n╰─ ❯                     ─╯' \
+	$'\n╭─ ~/repo ───── 23:10:59 ─╮\n╰─ ❯                     ─╯'
+stays_the_same "cycles, a clock that moves the spaces" "$history" \
+	$'~/repo        9:59:59\n❯ ' $'~/repo       10:00:00\n❯ '
+stays_the_same "cycles, three lines" "$history" \
+	$'\n┌ ~/repo\n├ master\n└ $ ' $'\n┌ ~/repo\n├ master\n└ $ '
+stays_the_same "cycles, upper line of the prompt is all there is" '' $'~/repo master\n❯ ' $'~/repo master\n❯ '
 
-${esc}[34m╭─ box ─╮${esc}[0m
-${esc}[34m╰─ ❯ ${esc}[0m
-exit"
-assert_eq "$(printf '%s\n' "$eofstack" | strip_trailing_prompt | grep . | tail -1)" "real-output" "EOF over a stack heals down to real output"
+# a prompt that has changed may stay once more, but then it is the one that counts
+text="$history"$'\n'
+for prompt in '~/a ✘ 1' '~/a ✔' '~/a ✔' '~/a ✔' '~/a ✔'; do restored_and_saved "$prompt"$'\n❯ '; done
+assert_eq "$(seen | \grep -c '~/a')" "2" "cycles, upper line changes once: one more stays"
+assert_contains "$(seen)" "$history" "cycles, upper line changes once: output stays (guard)"
 
-# a numbered list shares a leading char but is not a prompt stack - never eaten.
-numbered="item-1
-item-2
-item-3
-item-4
+# work after a restore, in front of more cycles
+text="$history"$'\n'
+restored_and_saved $'~/repo\n❯ '
+restored_and_saved $'~/repo\n❯ seq 2\n1\n2\n~/repo\n❯ '
+worked="$(seen)"
+assert_contains "$worked" $'~/repo\n❯ seq 2\n1\n2\n~/repo' "work after a restore: stays (guard)"
+restored_and_saved $'~/repo\n❯ '
+restored_and_saved $'~/repo\n❯ '
+assert_eq "$(seen)" "$worked" "work after a restore: later cycles add nothing (guard)"
 
-${esc}[34m╭─ box ─╮${esc}[0m
-${esc}[34m╰─ ❯ ${esc}[0m"
-numbered_out="$(printf '%s\n' "$numbered" | strip_trailing_prompt)"
-assert_contains "$numbered_out" "item-1" "numbered list: first item kept"
-assert_eq       "$(printf '%s\n' "$numbered_out" | tail -1)" "item-4" "numbered list: not collapsed by phase B"
+# The same after a restore as before it. That is no proof if something was run.
+same_again() { # label history prompt shown-below-the-restored-text
+	text="$2"$'\n'
+	restored_and_saved "$3"
+	restored_and_saved "$4"
+	assert_eq "$(seen | \grep .)" "$2"$'\n'"$(without_last_line "$4")" "same command after a restore, $1"
+}
+same_again "similar output" $'$ make\n5 passed' '$ ' $'$ make\n7 passed\n$ '
+same_again "same output" $'$ make\nok' '$ ' $'$ make\nok\n$ '
+same_again "folder and clock in the prompt" $'~/a % make\nok 1' '~/a %      9:59' $'~/a % make\nok 2\n~/a %      10:00'
+same_again "text that was not entered" $'$ make\nok 1' '$ ' $'$ make\nok 2\n$ git log'
+same_again "other sign after an error (guard)" \
+	$'~/a\n❯ make\nerror 1\n~/a' '❯ ' $'~/a\n❯ make\nerror 2\n~/a\n✗ '
 
-# commands that produced no output sit on a prompt's input line. They are real
-# history and must be kept - only the empty live prompt at the bottom is trimmed.
-# Matching is by letters, so the typed command differs from an empty prompt.
-nooutput="Videos
-
-${esc}[34m╭─ ~ system 16:14:49 ─╮${esc}[0m
-${esc}[34m╰─ ❯ touch a.txt${esc}[0m
-
-${esc}[34m╭─ ~ system 16:15:04 ─╮${esc}[0m
-${esc}[34m╰─ ❯ rm a.txt${esc}[0m
-
-${esc}[34m╭─ ~ system 16:15:06 ─╮${esc}[0m
-${esc}[34m╰─ ❯ ${esc}[0m"
-nooutput_out="$(printf '%s\n' "$nooutput" | strip_trailing_prompt)"
-assert_contains "$nooutput_out" "touch a.txt" "no-output command 'touch a.txt' kept"
-assert_contains "$nooutput_out" "rm a.txt"    "no-output command 'rm a.txt' kept"
-assert_eq "$(printf '%s\n' "$nooutput_out" | grep . | tail -1 | sed 's/\x1b\[[0-9;?]*[ -\/]*[@-~]//g')" "╰─ ❯ rm a.txt" "only the trailing empty prompt trimmed"
-
-# when content survives, a trailing blank line is emitted so the restored prompt
-# sits below a gap (use wc -l, since $() would strip the trailing newline).
-gap="$(printf '%s\n' "kept-line
-
-${esc}[34m╭─ box ─╮${esc}[0m
-${esc}[34m╰─ ❯ ${esc}[0m" | strip_trailing_prompt | wc -l)"
-assert_eq "$(echo $gap)" "2" "trailing blank line added after surviving content"
-# but an all-prompt capture stays empty (no leading blank on restore).
-gap0="$(printf '%s\n' "${esc}[34m╭─ a 14:00 ─╮${esc}[0m
-${esc}[34m╰─ ─╯${esc}[0m
-${esc}[34m╭─ a 14:01 ─╮${esc}[0m
-${esc}[34m╰─ ─╯${esc}[0m" | strip_trailing_prompt | wc -c)"
-assert_eq "$(echo $gap0)" "0" "no blank line when nothing survives"
+# What a shell shows by itself when it starts is not proven to be a prompt the first
+# time. Nor is it if only the glyphs differ, which awk on macOS takes for equal.
+text="$history"$'\n'
+restored_and_saved '$ '
+restored_and_saved $'Welcome\n$ '
+assert_eq "$(seen | \grep .)" "$history"$'\nWelcome' "message of a new shell: stays the first time"
+restored_and_saved $'Welcome\n$ '
+restored_and_saved $'Welcome\n$ '
+assert_eq "$(seen | \grep .)" "$history"$'\nWelcome' "message of a new shell: later cycles add nothing"
+utf8="$(locale -a 2>/dev/null | \grep -iE '^(en_US|C)\.utf-?8$' | head -1)"
+outer_locale="${LC_ALL-not set}"
+export LC_ALL="${utf8:-C}"
+text=$'$ show\n結果\n'
+restored_and_saved '$ '
+restored_and_saved $'準備\n$ '
+assert_eq "$(seen | \grep .)" $'$ show\n結果\n準備' "UTF-8: other glyphs are another text"
+if [ "$outer_locale" = "not set" ]; then unset LC_ALL; else export LC_ALL="$outer_locale"; fi
 
 teardown
 finish

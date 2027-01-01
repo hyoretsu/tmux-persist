@@ -157,10 +157,19 @@ warn_legacy_options() {
 	fi
 }
 
+# Sets a marker if the condition is empty. Fails if it is not, or on another server. tmux
+# checks and sets in one step, because two loads of one server can be here at once: if the
+# first client dies, tmux reads the config again.
+set_marker_once() { # option condition
+	local condition="#{&&:#{==:#{pid},$SERVER_PID},#{==:$2,}}"
+	call_printed marked "$(tmux if-shell -F "$condition" \
+		"set-option -g $1 1 ; display-message -p persist-marked-$$" 2>/dev/null)"
+}
+
 # With @persist-startup-restore on, restores every saved session, once per server. Only a
 # new server whose socket is called "default" does that.
 restore_at_startup() {
-	local start condition claimed
+	local start
 	[[ "${TMUX%,*,*}" == */default ]] || return
 	[ "$(get_tmux_option "$startup_restore_option" "$default_startup_restore")" = "on" ] || return
 	# The server that loaded the config. Another one on this socket loads its own.
@@ -169,18 +178,11 @@ restore_at_startup() {
 	start="$(tmux display-message -p "#{start_time}" 2>/dev/null)"
 	[ -n "$start" ] || return
 	if [ $((LOAD_TIME - start)) -ge 60 ]; then
-		if [ -z "$(tmux display-message -p "#{$startup_option}#{$startup_late_option}" 2>/dev/null)" ]; then
-			on_server set-option -g "$startup_late_option" 1
+		set_marker_once "$startup_late_option" "#{$startup_option}#{$startup_late_option}" &&
 			display_message "tmux-persist: $startup_restore_option applies from the next server start."
-		fi
 		return
 	fi
-	# Two loads of one server can be here at once: if the first client dies, tmux reads the
-	# config again. So tmux checks and sets the marker in one step.
-	condition="#{&&:#{==:#{pid},$SERVER_PID},#{==:#{$startup_option},}}"
-	claimed="$(tmux if-shell -F "$condition" \
-		"set-option -g $startup_option 1 ; display-message -p persist-claimed-$$" 2>/dev/null)"
-	call_printed claimed "$claimed" || return
+	set_marker_once "$startup_option" "#{$startup_option}" || return
 	"$CURRENT_DIR/scripts/restore.sh" "_server_pid=$SERVER_PID" quiet all
 }
 

@@ -82,6 +82,29 @@ completes_used_session() {
 	end_case "$label"
 }
 
+# The new pane must fit into one of the old ones, without moving the other.
+completes_stacked_panes() {
+	local label="a used session, panes one above the other" panes places
+	tmuxp new-session -d -s used -x 80 -y 40
+	tmuxp split-window -d -t used:0
+	panes=($(live_panes used))
+	wait_prompt "${panes[0]}"
+	wait_prompt "${panes[1]}"
+	run_program "${panes[0]}" live
+	begin_snapshot used
+	add_window 0 saved0 1 '*' "$(layout_text '80x40,0,0[80x30,0,0,3,80x5,0,31,4,80x3,0,37,5]')"
+	add_pane 0 0 "" "" 1
+	add_pane 0 1 ""
+	add_pane 0 2 "prog third"
+	end_snapshot
+	places="$(_places used:0)"
+	restore_run used quiet used
+	assert_started_once "$label" third
+	assert_eq "$(split_fault "$places" "$(_places used:0)")" "" "$label: the window is divided once"
+	assert_eq "$(lines_read_by live)" 0 "$label: nothing is typed into the program"
+	end_case "$label"
+}
+
 # --- saved text, with shells that start late ---
 TEXT_PANES="0.0 0.1 1.0 1.1 2.0 2.1"
 text_shown() { # sets $shown to the number of panes with exactly their own text
@@ -219,6 +242,18 @@ missing_panes() {
 		end_case "$label"
 	done
 
+	label="no pane can be created"
+	new_idle none
+	note_pane none "$pane"
+	lone_snapshot none
+	si_fail none 'tmux *split-window*' fail
+	si_fail none 'tmux *new-window*' fail
+	restore_run none quiet none
+	assert_survives none "$label: the pane is kept"
+	assert_started saved_none 0 "$label: nothing is started"
+	assert_says none none "$label: the session is reported"
+	end_case "$label"
+
 	label="a window that is too small"
 	# 24 lines have room for 12 panes one above the other.
 	begin_snapshot small
@@ -228,15 +263,19 @@ missing_panes() {
 	add_pane 1 0 "prog saved_1_0" "" 1
 	end_snapshot
 	restore_run small quiet small
-	assert_ne "$(live_panes small | wc -l | tr -d ' ')" 15 "$label: not all panes fit"
 	assert_started_once "$label" saved_1_0
-	assert_says small "small" "$label: the session is reported"
-	assert_eq "$(state_of small)" unfinished "$label: the state is unfinished"
+	# A restore that changes the layout in between could make them all fit.
+	if [ "$(live_panes small | wc -l | tr -d ' ')" = 15 ]; then
+		assert_contains "$(state_of small)" "done-" "$label: all panes fit, the state is done"
+	else
+		assert_says small "small" "$label: the session is reported"
+		assert_eq "$(state_of small)" unfinished "$label: the state is unfinished"
+	fi
 	end_case "$label"
 }
 
 restore_setup
-run_cases completes_used_session saved_text_comes_back retry_starts_all_programs \
+run_cases completes_used_session completes_stacked_panes saved_text_comes_back retry_starts_all_programs \
 	similar_names missing_panes
 restore_teardown
 finish

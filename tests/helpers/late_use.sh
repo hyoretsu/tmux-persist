@@ -76,11 +76,16 @@ unchanged() {
 	end_case "unchanged"
 }
 
-# Holds a restore right after that call. Sets $gate.
-hold_after_creating() { # session
-	local number
+# Holds a restore right after that call. Sets $gate. By name, or as the hook of a
+# session that is 4 s old, when other processes in the pane do not count yet.
+hold_after_creating() { # session [hook]
+	local number arguments=(quiet "$1")
+	if [ "$2" = hook ]; then
+		freeze_aged "$1" 4
+		arguments=(_hook "_session_id=$(id_of "$1")" quiet)
+	fi
 	si_hold created1 "$1" after "tmux *$creating_kind*"
-	start_restore_run "$1" quiet "$1"
+	start_restore_run "$1" "${arguments[@]}"
 	held_at created1 || return 1
 	gate=created1
 	for ((number = 2; number <= creating_number; number++)); do
@@ -92,12 +97,12 @@ assert_old_pane_is_there() { # label
 	assert_eq "$(pane_value "$old" '#{pane_id}' | wc -l | tr -d ' ')$(tmuxp list-panes -a -F '#{pane_id}' | grep -cx "$old")" "11" "$1: the old pane exists when it changes"
 }
 
-changes_during_restore() { # session label change
+changes_during_restore() { # session label change [hook]
 	local session="$1" label="$2"
 	[ -n "$creating_kind" ] || unchanged
 	new_restorable "$session"
 	job=""
-	if hold_after_creating "$session"; then
+	if hold_after_creating "$session" "$4"; then
 		assert_old_pane_is_there "$label"
 		watched="$old"
 		"$3"
@@ -115,6 +120,7 @@ changes_during_restore() { # session label change
 # Each sets $watched if another pane than the old one must survive, and $job.
 start_program()  { run_program "$old" live; }
 open_window()    { tmuxp new-window -d -t "$session:7"; }
+late_job()       { run_background_job "$old"; freeze_aged "$session" 7; }
 age_passes()     { appear_aged "$session" 60; }
 replace_shell()  { type_line "$old" "exec sleep 600"; poll_until 10 _runs_sleep; }
 _runs_sleep()    { [ "$(pane_value "$old" '#{pane_current_command}')" = sleep ]; }

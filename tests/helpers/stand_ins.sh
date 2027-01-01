@@ -233,6 +233,8 @@ ps_pid() { # prints the process asked for with -p
 
 processes_of_terminal() { # terminal
 	local pids new all=""
+	# Without this check lsof would list every process that uses a device.
+	[ -n "$1" ] || return 1
 	pids="$("$LSOF" -t "/dev/$1" 2>/dev/null)"
 	while [ -n "$pids" ]; do
 		new=""

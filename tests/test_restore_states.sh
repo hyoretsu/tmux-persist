@@ -133,9 +133,9 @@ automatic_save() {
 		assert_says save "$label" "save, $label, no client: reported on stderr"
 		assert_eq "$(state_of "$label")" "$state" "save, $label, no client: the same state"
 		start_client "$label"
-		quiet_save "$label"
+		quiet_save "$label" seen
 		assert_not_saved "$label" "save, $label, client"
-		assert_eq "$(run_messages save | grep -c "$label")" 1 "save, $label, client: one message"
+		assert_eq "$(run_messages seen | grep -c "$label")" 1 "save, $label, client: one message"
 		assert_eq "$(state_of "$label")" unfinished "save, $label, client: the state is unfinished"
 		quiet_save "$label" again
 		assert_not_saved "$label" "save, $label, again"

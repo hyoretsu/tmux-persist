@@ -25,15 +25,6 @@ EOF
 	chmod +x "$1/prog"
 }
 
-# The stand-in for ps asks lsof. Without a terminal it would get every process that uses
-# a device, and take a minute. The real ps fails there.
-write_lsof() { # folder
-	local real
-	real="$(type -P lsof)" || return 0
-	printf '#!/bin/bash\n[ "$*" != "-t /dev/" ] || exit 1\nexec %q "$@"\n' "$real" > "$1/lsof"
-	chmod +x "$1/lsof"
-}
-
 restore_setup() {
 	make_test_folder pw
 	WORK="$made_folder"
@@ -43,10 +34,10 @@ restore_setup() {
 	: > "$WORK/reads"
 	DIR="$WORK/persist"
 	TEST_PERSIST_DIR="$DIR"
+	SABOTAGE_SCRIPT="$WORK/sabotage.sh"
 	check_folders
 	export TMUX_TMPDIR="$WORK/t"
 	write_prog "$WORK/bin"
-	write_lsof "$WORK/bin"
 	# A pane gets the PATH of the client that creates it.
 	export PATH="$WORK/bin:$PATH"
 	# For the one case with a login shell. /etc/profile may set PATH.

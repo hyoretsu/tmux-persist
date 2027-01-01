@@ -152,7 +152,7 @@ group_with_hook() {
 	unload_hook
 }
 
-member_by_name() {
+originals_of_members() {
 	local label
 	for label in "a member by name" "a member by name, its original is old"; do
 		main_snapshot main
@@ -164,6 +164,16 @@ member_by_name() {
 		assert_started_once "$label" main_0 main_1
 		end_case "$label"
 	done
+
+	label="all, the original of a recent member is old"
+	main_snapshot main
+	age_snapshot "$made" $((30 * DAY))
+	member_snapshot member main
+	restore_run all quiet all
+	assert_group "$label" main member
+	assert_only_sessions "$label" main member
+	assert_started_once "$label" main_0 main_1
+	end_case "$label"
 
 	label="a member by name, its original is live"
 	main_snapshot main
@@ -201,6 +211,6 @@ groups_without_original() {
 
 restore_setup
 run_cases age_limit_of_all limit_is_set_once limit_setting numbered_sessions \
-	group_with_hook member_by_name groups_without_original
+	group_with_hook originals_of_members groups_without_original
 restore_teardown
 finish

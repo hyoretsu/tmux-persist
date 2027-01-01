@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # More ways in which a pane comes into use during its own restore: through other
-# sessions, while the restore waits for a helper, and before the first pane is created.
+# sessions, while the restore waits for a helper, before the first pane is created, and
+# when the hook does the restore.
 
 source "$(dirname "$0")/helpers/test_helpers.sh"
 source "$(dirname "$0")/helpers/stand_ins.sh"
@@ -10,6 +11,11 @@ source "$(dirname "$0")/helpers/late_use.sh"
 
 window_linked()     { changes_during_restore linked "the window is linked during the restore" link_window; }
 group_joined()      { changes_during_restore grouped "a group member is created during the restore" join_group; }
+
+hook_window_opened()  { changes_during_restore hook_window "hook, a window is opened" open_window hook; }
+hook_shell_replaced() { changes_during_restore hook_shell "hook, the shell is replaced" replace_shell hook; }
+hook_window_linked()  { changes_during_restore hook_linked "hook, the window is linked" link_window hook; }
+hook_job_started()    { changes_during_restore hook_job "hook, a job is started, and the session is 7 s old at the end" late_job hook; }
 
 # The same before the first pane is created.
 changes_before_creating() { # session label change
@@ -62,6 +68,7 @@ window_opened_while_waiting() {
 restore_setup
 assert_ps_works
 run_cases window_linked group_joined window_opened_while_waiting \
-	program_started_first window_opened_first
+	program_started_first window_opened_first \
+	hook_window_opened hook_shell_replaced hook_window_linked hook_job_started
 restore_teardown
 finish

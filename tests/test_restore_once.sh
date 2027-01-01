@@ -3,7 +3,7 @@
 # the hook, a second restore, or a user who closes or renames the session.
 #
 # $ROUNDS: more rounds for the cases that depend on timing. Only then do two restores
-# that start together run at all. Before merging: ROUNDS=12 ONLY=hook_and_restores,
+# start together without a fixed order. Before merging: ROUNDS=12 ONLY=hook_and_restores,
 # ROUNDS=20 ONLY=started_together.
 
 source "$(dirname "$0")/helpers/test_helpers.sh"
@@ -108,6 +108,32 @@ second_before_first_claims() {
 	end_case "$label"
 }
 
+# The second restore creates the session right before the first would.
+both_create() {
+	local label="two restores create the same session"
+	three_pane_snapshot two saved
+	si_hold creating first before 'tmux *new-session*'
+	start_restore_run first quiet two
+	if held_at creating; then
+		si_hold typing second before 'tmux *send-keys*prog saved_0_0*'
+		start_restore_run second quiet two
+		if held_at typing; then
+			si_go creating
+			finish_run first
+			assert_says first "being restored" "$label: the first says why it does nothing"
+			assert_eq "$(cat "$WORK/starts")" "" "$label: the first starts nothing"
+			si_go typing
+		fi
+		si_go creating
+	fi
+	finish_run first
+	finish_run second
+	assert_three_panes two saved "$label"
+	assert_only_sessions "$label" two
+	assert_contains "$(state_of two)" "done-" "$label: the state is done"
+	end_case "$label"
+}
+
 started_together() {
 	local round label
 	for ((round = 1; round <= ${ROUNDS:-0}; round++)); do
@@ -205,6 +231,6 @@ server_ends() {
 
 restore_setup
 run_cases hook_and_restores late_hook second_while_first_types second_before_first_claims \
-	started_together taken_over closed_during_restore renamed_during_restore server_ends
+	both_create started_together taken_over closed_during_restore renamed_during_restore server_ends
 restore_teardown
 finish

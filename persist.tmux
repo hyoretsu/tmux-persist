@@ -24,11 +24,12 @@ source "$CURRENT_DIR/scripts/variables.sh"
 source "$CURRENT_DIR/scripts/helpers.sh"
 source "$CURRENT_DIR/scripts/state_helpers.sh"
 
+# The commands of keys and hooks are run by sh. The quotes are for a space in the path.
 set_save_bindings() {
 	local key_bindings=$(get_tmux_option "$save_option" "$default_save_key")
 	local key
 	for key in $key_bindings; do
-		tmux bind-key "$key" run-shell "$CURRENT_DIR/scripts/save.sh"
+		tmux bind-key "$key" run-shell "'$CURRENT_DIR/scripts/save.sh'"
 	done
 }
 
@@ -36,7 +37,7 @@ set_restore_bindings() {
 	local key_bindings=$(get_tmux_option "$restore_option" "$default_restore_key")
 	local key
 	for key in $key_bindings; do
-		tmux bind-key "$key" run-shell "$CURRENT_DIR/scripts/restore.sh"
+		tmux bind-key "$key" run-shell "'$CURRENT_DIR/scripts/restore.sh'"
 	done
 }
 
@@ -71,7 +72,7 @@ set_save_on_exit_hooks() {
 	if [ "$(get_tmux_option "$save_on_exit_option" "$default_save_on_exit")" = "on" ]; then
 		# Save every session: on detach/close tmux exposes no "current session"
 		# to target, so "all" is the only reliable choice here.
-		local save_command="run-shell \"$CURRENT_DIR/scripts/save.sh quiet all\""
+		local save_command="run-shell \"'$CURRENT_DIR/scripts/save.sh' quiet all\""
 		# Replace (not append) so re-sourcing the config does not stack duplicate
 		# hooks.
 		for hook in client-detached session-closed; do
@@ -100,7 +101,7 @@ set_auto_restore_hook() {
 		# runs, so pass the session's id ("$12"), never its name. Replace, not
 		# append, to stay idempotent across config reloads.
 		tmux set-hook -g session-created \
-			"run-shell \"$CURRENT_DIR/scripts/restore.sh _hook '_server_pid=#{pid}' '_session_id=#{hook_session}' quiet\"" 2>/dev/null
+			"run-shell \"'$CURRENT_DIR/scripts/restore.sh' _hook '_server_pid=#{pid}' '_session_id=#{hook_session}' quiet\"" 2>/dev/null
 	else
 		tmux set-hook -gu session-created 2>/dev/null
 		tmux set-option -g "$marks_option" ""

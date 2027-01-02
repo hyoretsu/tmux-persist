@@ -68,7 +68,7 @@ display_message() {
 
 
 supported_tmux_version_ok() {
-	$CURRENT_DIR/check_tmux_version.sh "$SUPPORTED_VERSION"
+	"$CURRENT_DIR/check_tmux_version.sh" "$SUPPORTED_VERSION"
 }
 
 # Creates the persist dir if needed. Its mode is set to 0700 only when the plugin

@@ -104,6 +104,8 @@
 - A manual save that could not save a session now names it instead of showing
   "Tmux environment saved!". That includes a snapshot that could not be written
   completely and a `post-save-layout` hook that calls `exit`.
+- The plugin also works from a folder with a space in its path. Before, nothing was saved
+  or restored, and nothing said so.
 - Sessions whose name starts with `-` can now be restored. Before, their
   snapshots were written but never found again.
 - Sessions named with a number that is also a window of the current session are now

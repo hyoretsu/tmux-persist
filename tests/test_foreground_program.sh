@@ -71,8 +71,9 @@ while (defined(my $parent = shift @parents)) {
 	# The delimiter only goes between processes, so a newline in an argument can be told.
 	for (split /\|ps\|/, `$pgrep $list -d '|ps|' -P $parent`) {
 		my ($pid, $args) = /^(\d+) (.*?)\n?\z/s or next;
-		# As the real ones print what would end the line.
-		$args =~ s/([\n\t])/$^O eq 'linux' ? '?' : sprintf '\\%03o', ord $1/ge;
+		# As the real ones print it: procps has a space for a newline, and "?" for a tab.
+		if ($^O eq 'linux') { $args =~ tr/\n\t/ ?/ }
+		else { $args =~ s/([\n\t])/sprintf '\\%03o', ord $1/ge }
 		$process{$pid} = { pid => $pid, ppid => $parent, args => $args, tty => $process{$parent}{tty} };
 		push @parents, $pid;
 	}
@@ -209,9 +210,10 @@ for strategy in ps pgrep; do
 	second_shell one
 	assert_saves one "$SECOND_SHELL" "$strategy: a second shell after a background job is saved, not what runs in it"
 
-	# As without a background job: pgrep prints the newline, and such a command is left out.
-	# ps prints another text for it, in the same line. Neither is cut short, and the job
-	# does not take its place.
+	# As without a background job. A command that pgrep prints with the newline is left out.
+	# In the others nothing tells that it was one: ps of macOS prints \012, and procps a
+	# space (its pgrep only since version 4). The command is never cut short, and the job does
+	# not take its place.
 	new_pane one
 	in_background one
 	in_foreground one "tail -f $FILE \$'x\\ny' 2>/dev/null" tail
@@ -219,10 +221,16 @@ for strategy in ps pgrep; do
 	label="$strategy: a command with a newline after a background job"
 	assert_eq "$(layout one | \grep -c '^pane')" 1 "$label: the pane is saved"
 	saved="$(layout one | awk -F'\t' '$1 == "pane" { print $11 }')"
-	case "$strategy $saved" in
-		"$strategy :"|"ps :tail -f $FILE x\\012y"|"ps :tail -f $FILE x?y") _ok "$label: it is left out, or whole as ps prints it" ;;
-		*) _ko "$label: it is left out, or whole as ps prints it (got '$saved')" ;;
+	case "$(uname) $strategy" in
+		Linux*) whole="x y" ;;
+		*" ps") whole='x\012y' ;;
+		*) whole="" ;;
 	esac
+	if [ "$saved" = ":" ] || { [ -n "$whole" ] && [ "$saved" = ":tail -f $FILE $whole" ]; }; then
+		_ok "$label: it is left out, or whole as the system prints it"
+	else
+		_ko "$label: it is left out, or whole as the system prints it (got '$saved')"
+	fi
 
 	# Nothing but the shell is in the foreground, and it must not hide the program.
 	new_pane one

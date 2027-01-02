@@ -169,7 +169,7 @@ closing_zsh() { # PS1 [RPS1 [command at the start]]
 text_saved() { # without a clock on the right
 	is_saved || { echo "(not saved)"; return; }
 	echo "$(tar xzOf "$TEST_PERSIST_DIR/w_last" ./pane_contents/pane-w:0.0 2>/dev/null |
-		LC_ALL=C sed "s/$(printf '\033')\[[0-9;?]*[ -\/]*[@-~]//g; s/ *\$//; s/ *[0-9:]\{8\}\$//" | \grep .)"
+		LC_ALL=C sed "s/$(printf '\033')\[[0-9;?]*[ -\/]*[@-~]//g; s/ *\$//; s/ *[0-9:]\{7,8\}\$//" | \grep .)"
 }
 is_closed() { ! tmuxp has-session -t =w 2>/dev/null; }
 close_shell() { # key...

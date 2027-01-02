@@ -7,7 +7,7 @@
 
 source "$(dirname "$0")/helpers/test_helpers.sh"
 
-WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/touch-days-ago-test.XXXXXX")"
+new_test_folder WORKDIR
 
 now_epoch() { date +%s; }
 # Reads a file's mtime as a unix epoch, portably across BSD (macOS) and GNU
@@ -56,5 +56,5 @@ else
 fi
 assert_eq "$(mtime_epoch "$f")" "$before" "bad input: file mtime left unchanged, not silently corrupted"
 
-rm -rf "$WORKDIR"
+remove_test_folder "$WORKDIR"
 finish

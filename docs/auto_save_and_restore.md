@@ -123,10 +123,10 @@ you reload the config. Only a server that is less than a minute old restores rig
   continue it.
 
 It does not depend on `@persist-auto-restore`, which restores one session when you create
-it. You can use either or both, and each session is restored once. With `@continuum-restore`
-on as well, whichever comes second changes nothing in sessions that are complete, so you
-need only one of them. If your config or a script of yours already runs `restore.sh all`
-when tmux starts, remove that.
+it. You can use either or both, also with `@continuum-restore` on: whichever comes second
+changes nothing in sessions that are complete. Of this option and `@continuum-restore` you
+need only one. If your config or a script of yours already runs `restore.sh all` when tmux
+starts, remove that.
 
 If nothing is restored, and the key bindings are missing too, the server may have been
 started with a short `PATH` that does not include `tmux`, for example by a login service.
@@ -144,10 +144,14 @@ To restore a specific session by name from the shell:
 
 ## What a restore replaces
 
-A restore adds the windows and panes that are missing. It never closes or types into a
-pane that is in use. Only the single pane of a new session is replaced, and only if it
-shows a shell with nothing running in it. The session must be less than a minute old,
-unless auto-restore does it. A pane that a restore created is never replaced.
+A restore adds the windows and panes that are missing. It goes by their numbers. If others
+moved up after you closed a pane, or a window with `renumber-windows` on, restoring again
+adds a second copy of the last one. Otherwise the one that you closed comes back.
+
+It never closes or types into a pane that is in use. Only the single pane of a new session
+is replaced, and only if it shows a shell with nothing running in it. The session must be
+less than a minute old, unless auto-restore does it. A pane that a restore created is never
+replaced.
 
 If the restore keeps a shell in the place of a saved program, a message names the
 program. To start it, run `tmux kill-session` in that session and open the session

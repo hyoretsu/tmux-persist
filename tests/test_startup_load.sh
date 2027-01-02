@@ -253,7 +253,89 @@ turned_on_later() {
 }
 restores_of_one() { starts_of saved_one; }
 
+# The load is ended by TERM after it has set the marker, and before its restore has begun.
+ended_before_restore() {
+	local label when
+	for when in "right after the marker is set" "as the restore starts"; do
+		label="the load is ended $when"
+		new_server
+		lone_snapshot one two
+		case "$when" in
+			right*) si_hold point load after "$CLAIM" ;;
+			*) si_hold point load before 'tmux display-message -p #{pid}*' ;;
+		esac
+		start_group load "$PLUGIN_DIR/persist.tmux"
+		if held_at point; then
+			assert_eq "$(marker)" 1 "$label: the marker is set by then"
+			kill_group "$started" TERM
+			finish_children load
+		fi
+		finish_run load
+		assert_eq "$(marker)" "done" "$label: the marker says that it is done"
+		load again
+		assert_only_sessions "$label, loaded again"
+		assert_eq "$(marker)" "done" "$label, loaded again: the marker stays as it was"
+		new_idle one
+		assert_saves "$label" one
+		restore_run all quiet all
+		assert_started_once "$label, restore.sh all" saved_two
+		end_startup_case "$label"
+	done
+}
+
+# Only the load is ended by TERM, and its restore goes on.
+ended_without_restore() {
+	local label="the load is ended, its restore goes on" child
+	new_server
+	lone_snapshot a_first m_later
+	si_hold first load before 'tmux *new-session*'
+	start_run load "$PLUGIN_DIR/persist.tmux"
+	if held_at first; then
+		child="$(pgrep -P "$started" -f 'persist\.tmux _load')"
+		assert_eq "$(echo "$child" | grep -c '^[0-9][0-9]*$')" 1 "setup: the process that loads"
+		[ -z "$child" ] || kill -TERM $child
+		new_idle m_later
+		assert_skips "$label" m_later
+		assert_eq "$(marker)" 1 "$label: the marker stays until the restore ends"
+		si_go first
+	fi
+	finish_run load
+	finish_children load
+	assert_restored "$label" a_first m_later
+	assert_eq "$(marker)" "done" "$label: the marker says that it is done"
+	end_startup_case "$label"
+}
+
+# The first load takes longer than a minute, here for a session that is live already.
+loaded_again_meanwhile() {
+	local label="loaded again while the first load still works"
+	new_server
+	tmuxp set -g @persist-auto-restore on
+	attach_control_client _bootstrap
+	new_idle one
+	lone_snapshot one two
+	si_hold live load before 'tmux *split-window*'
+	start_run load "$PLUGIN_DIR/persist.tmux"
+	if held_at live; then
+		si_clock epoch +90
+		load late
+		assert_eq "$(run_messages late)" "" "$label: there is no message"
+		assert_started saved_two 0 "$label: the second load does not restore"
+		si_clock epoch real
+		si_go live
+	fi
+	finish_run load
+	assert_restored "$label" one two
+	assert_eq "$(marker)" "done" "$label: the marker says that it is done"
+	si_clock epoch +90
+	load later
+	assert_eq "$(run_messages load)$(run_messages later)" "" "$label: there is no message afterwards"
+	detach_all_control_clients
+	end_startup_case "$label"
+}
+
 startup_setup
-run_cases no_call_is_answered two_loads server_replaced age_limit turned_on_later
+run_cases no_call_is_answered two_loads server_replaced ended_before_restore ended_without_restore \
+	age_limit turned_on_later loaded_again_meanwhile
 restore_teardown
 finish

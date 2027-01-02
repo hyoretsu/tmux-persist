@@ -157,6 +157,52 @@ without_line_editor() {
 	tmuxp set -g @persist-processes prog
 }
 
+# --- two entries of the user's list for one program ---
+# Both commands are typed at once, so the second waits in the terminal while the first one
+# runs. The terminal keeps only the start of a line that is too long for it, as above.
+several_entries() {
+	local label how length arguments got
+	cat > "$WORK/bin/entry" <<-EOF
+		#!/bin/bash
+		if [ "\$1" = first ]; then
+			for ((i = 0; i < 600; i++)); do [ -e '$WORK/open' ] && break; sleep 0.05; done
+		fi
+		printf '%s\n' "\$*" >> '$WORK/entries'
+	EOF
+	chmod +x "$WORK/bin/entry"
+	tmuxp set -g @persist-processes '"tool->entry first *" "tool->entry second *"'
+	for how in short long; do
+		label="two entries for one program, $how arguments"
+		length=20
+		[ "$how" = short ] || length=$((LINE_LIMIT * 3 / 2))
+		arguments="$(repeated "some text " "$length")x"
+		rm -f "$WORK/open" "$WORK/entries"
+		begin_snapshot entries
+		add_window 0 saved 1 '*'
+		add_pane 0 0 "tool $arguments" "" 1
+		end_snapshot
+		restore_run entries quiet entries
+		pane="$(live_panes entries)"
+		_second_is_there() { screen "$pane" | grep -q "entry second"; }
+		poll_until 5 _second_is_there
+		: > "$WORK/open"
+		_entries_ended() { [ "$(grep -c '^second' "$WORK/entries" 2>/dev/null)" = 1 ] || [ -n "$(run_errors entries)" ]; }
+		poll_until 5 _entries_ended
+		got="$(cat "$WORK/entries" 2>/dev/null)"
+		if [ "$how" = short ]; then
+			assert_eq "$got" "first $arguments"$'\n'"second $arguments" "$label: both run with all of them"
+			assert_eq "$(run_errors entries)" "" "$label: nothing is reported"
+		else
+			assert_eq "$(grep -vxF -e "first $arguments" -e "second $arguments" <<< "$got" | cut -c1-60)" "" "$label: none runs with a part of them"
+			[ "$(grep -c . <<< "$got")" = 2 ] || assert_says entries "tool some text" "$label: if not both run, the message names the program"
+			poll_until 5 at_prompt "$pane" && _ok "$label: no part of a command waits at the prompt" ||
+				_ko "$label: no part of a command waits at the prompt (got '$(screen "$pane" | tail -1 | cut -c1-60)')"
+		fi
+		end_case "$label"
+	done
+	tmuxp set -g @persist-processes prog
+}
+
 # --- the user's paste buffers ---
 buffers() {
 	tmuxp list-buffers -F '#{buffer_name} #{buffer_size}' | while read -r name size; do
@@ -210,6 +256,7 @@ buffers_stay() {
 
 restore_setup
 assert_ps_works
-run_cases synchronized_live_window synchronized_everywhere long_commands without_line_editor buffers_stay
+run_cases synchronized_live_window synchronized_everywhere long_commands without_line_editor \
+	several_entries buffers_stay
 restore_teardown
 finish

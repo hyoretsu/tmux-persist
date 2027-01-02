@@ -108,6 +108,19 @@
 - A manual save that could not save a session now names it instead of showing
   "Tmux environment saved!". That includes a snapshot that could not be written
   completely and a `post-save-layout` hook that calls `exit`.
+- A save that can't write down all panes and windows, such as on a full disk, now fails and
+  the previous snapshot stays. So does the save of a grouped session if tmux doesn't say
+  which window was the last one.
+- The plugin also works from a folder with a space in its path. Before, nothing was saved
+  or restored, and nothing said so.
+- The `ps` and `pgrep` save strategies save the program in the foreground, also if the
+  shell started another one in the background before. BusyBox can't tell which one that
+  is: there, `ps` still saves the first, and `pgrep` saves none if there are several.
+- The `ps` save strategy only asks about the pane's own terminal. That makes saving faster
+  where `ps` is slow to list everything.
+- A pane without a title, with an ended program, or with a program whose name has a newline
+  or a tab is saved with its own values. Before, they could be mixed up, and the command
+  of an unrelated process could be saved for the pane.
 - Sessions whose name starts with `-` can now be restored. Before, their
   snapshots were written but never found again.
 - Sessions named with a number that is also a window of the current session are now

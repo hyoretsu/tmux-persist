@@ -129,8 +129,16 @@ if [ "$T" = ps ] && [ -f "$C/ps" ]; then
 	{ IFS= read -r ps_mode; IFS= read -r ps_table; } < "$C/ps"
 	if [ "$ps_mode" = terminal ]; then
 		case " $* " in
-			*" -t"*) [[ "$#" = 4 && "$1 $2 $3" = "-o pid= -t" && "$4" != /dev/* ]] ||
-				refuse "expected: ps -o pid= -t <terminal without /dev/>" ;;
+			*" -t"*)
+				# What a restore asks, or what a save asks. ps knows a terminal by both names.
+				if [[ "$#" = 4 && "$1 $2 $3" = "-o pid= -t" && "$4" != /dev/* ]]; then
+					asks_pids=true
+				elif [[ "$#" = 4 && "$1" = -t && "$2" = /dev/?* && "$3" = -wwo ]] &&
+					[[ "$4" = stat,pid,ppid,pgid,tpgid || "$4" = stat,pid,ppid,pgid,tpgid,args ]]; then
+					asks_pids=false
+				else
+					refuse "expected: ps -o pid= -t <terminal without /dev/>, or ps -t /dev/<terminal> -wwo stat,pid,ppid,pgid,tpgid[,args]"
+				fi ;;
 		esac
 	fi
 fi
@@ -283,6 +291,10 @@ call() {
 				rc=$?
 				[ "$rc" = 126 ] || return "$rc"
 				[ -z "$CI" ] && [ -n "$LSOF" ] && [ -n "$PGREP" ] || refuse "the real ps does not work"
+				if [ "$asks_pids" = false ]; then
+					echo "ps: Operation not permitted" >&2
+					return 126
+				fi
 				processes_of_terminal "$4"
 				return
 			fi ;;
@@ -438,8 +450,9 @@ si_clock() { # names <seconds> | epoch <number>|+<seconds>|-<seconds>|real
 	fi
 }
 
-# terminal: answers "ps -o pid= -t <terminal>" where ps is blocked too, and refuses
-# any other call with -t.
+# terminal: answers "ps -o pid= -t <terminal>" where ps is blocked too. Lets the call of the
+# save strategies through, which fails there as the real one does. Refuses any other call
+# with -t.
 si_ps() { # real | table <file> | fail | terminal [table file]
 	if [ "$1" = real ]; then
 		/bin/rm -f "$SI_DIR/control/ps"

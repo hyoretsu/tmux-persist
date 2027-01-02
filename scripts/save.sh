@@ -84,16 +84,20 @@ pane_format() {
 	format+="${delimiter}"
 	format+="#{pane_index}"
 	format+="${delimiter}"
-	format+="#{pane_title}"
+	# The ":" keeps a value from being empty: "read" would skip it and take the next one.
+	format+=":#{pane_title}"
 	format+="${delimiter}"
-	# A directory's name can have newlines and tabs, which would add lines and fields.
+	# The name of a directory or program can have newlines and tabs, which would add lines
+	# and fields.
 	format+=":#{s/["$'\n\t'"]/?/:pane_current_path}"
 	format+="${delimiter}"
 	format+="#{pane_active}"
 	format+="${delimiter}"
-	format+="#{pane_current_command}"
+	format+=":#{s/["$'\n\t'"]/?/:pane_current_command}"
 	format+="${delimiter}"
-	format+="#{pane_pid}"
+	format+=":#{pane_pid}"
+	format+="${delimiter}"
+	format+=":#{pane_tty}"
 	format+="${delimiter}"
 	format+="#{history_size}"
 	echo "$format"
@@ -154,13 +158,13 @@ strategy_locale() {
 }
 
 pane_full_command() {
-	local pane_pid="$1" strategy_locale="$2"
+	local pane_pid="$1" pane_tty="$2" strategy_locale="$3"
 	local strategy_file="$(_save_command_strategy_file)"
 	# execute strategy script to get pane full command
 	if [ -n "$strategy_locale" ]; then
-		LC_ALL="$strategy_locale" "$strategy_file" "$pane_pid"
+		LC_ALL="$strategy_locale" "$strategy_file" "$pane_pid" "$pane_tty"
 	else
-		"$strategy_file" "$pane_pid"
+		"$strategy_file" "$pane_pid" "$pane_tty"
 	fi
 }
 
@@ -206,16 +210,16 @@ capture_pane_contents() {
 	[ -s "$file" ] || rm -f "$file"   # nothing to restore
 }
 
-get_active_window_index() {
-	local session_id="$1"
-	tmux list-windows -t "$session_id:" -F "#{window_flags} #{window_index}" |
-		awk '$1 ~ /\*/ { print $2; }'
-}
-
-get_alternate_window_index() {
-	local session_id="$1"
-	tmux list-windows -t "$session_id:" -F "#{window_flags} #{window_index}" |
-		awk '$1 ~ /-/ { print $2; }'
+# Prints the alternate and the active window as ":<index><tab>:<index>". Without an answer
+# from tmux both are missing, and a layout without an active window is never saved.
+alternate_and_active_window() {
+	local session_id="$1" windows
+	windows="$(tmux list-windows -t "$session_id:" -F "#{window_flags} #{window_index}")" || windows=""
+	printf '%s\n' "$windows" | awk '
+		$1 ~ /-/ { alternate = $2 }
+		$1 ~ /\*/ { active = $2 }
+		END { print ":" alternate "\t:" active }
+	'
 }
 
 # The original of a group is its oldest session, the one with the lowest id. Ids are
@@ -235,9 +239,7 @@ dump_grouped_sessions() {
 				current_session_group="$session_group"
 			else
 				# this session "points" to the original session
-				active_window_index="$(get_active_window_index "$session_id")"
-				alternate_window_index="$(get_alternate_window_index "$session_id")"
-				echo "grouped_session${d}${session_name}${d}${original_session}${d}:${alternate_window_index}${d}:${active_window_index}"
+				echo "grouped_session${d}${session_name}${d}${original_session}${d}$(alternate_and_active_window "$session_id")"
 			fi
 		done
 	return 0
@@ -255,12 +257,15 @@ dump_grouped_session_line() {
 dump_panes() {
 	local full_command strategy_locale="$(strategy_locale)"
 	dump_panes_raw |
-		while IFS=$d read -r line_type session_name window_number window_active window_flags pane_index pane_title dir pane_active pane_command pane_pid history_size; do
+		while IFS=$d read -r line_type session_name window_number window_active window_flags pane_index pane_title dir pane_active pane_command pane_pid pane_tty history_size; do
 			# not saving panes from grouped sessions
 			if is_session_grouped "$session_name"; then
 				continue
 			fi
-			full_command="$(pane_full_command "$pane_pid" "$strategy_locale")"
+			pane_pid="${pane_pid#:}"
+			full_command=""
+			# A pane that stays after its program has ended has no pid.
+			[ -z "$pane_pid" ] || full_command="$(pane_full_command "$pane_pid" "${pane_tty#:}" "$strategy_locale")"
 			# Never saved in part: a newline or tab would also forge a layout line
 			# or field.
 			case "$full_command" in *$'\n'*|*$'\t'*) full_command="" ;; esac
@@ -269,7 +274,8 @@ dump_panes() {
 			# unquoted `echo $dir`, which collapsed consecutive spaces, so a path
 			# containing them failed to restore. Paths with single spaces did restore.
 			# (tmux-resurrect#548)
-			printf '%s\n' "${line_type}${d}${session_name}${d}${window_number}${d}${window_active}${d}${window_flags}${d}${pane_index}${d}${pane_title}${d}${dir}${d}${pane_active}${d}${pane_command}${d}:${full_command}"
+			printf '%s\n' "${line_type}${d}${session_name}${d}${window_number}${d}${window_active}${d}${window_flags}${d}${pane_index}${d}${pane_title#:}${d}${dir}${d}${pane_active}${d}${pane_command#:}${d}:${full_command}" ||
+				note_failure
 		done
 }
 
@@ -285,7 +291,8 @@ dump_windows() {
 			automatic_rename="$(tmux show-window-options -vt "$window_id" automatic-rename)"
 			# If the option was unset, use ":" as a placeholder.
 			[ -z "${automatic_rename}" ] && automatic_rename=":"
-			echo "${line_type}${d}${session_name}${d}${window_index}${d}${window_name}${d}${window_active}${d}${window_flags}${d}${window_layout}${d}${automatic_rename}"
+			echo "${line_type}${d}${session_name}${d}${window_index}${d}${window_name}${d}${window_active}${d}${window_flags}${d}${window_layout}${d}${automatic_rename}" ||
+				FAILED_FOR="-" note_failure   # also if the window is closed by now
 		done
 }
 
@@ -300,7 +307,7 @@ dump_pane_contents() {
 
 # Builds the session's snapshot in the staging area: ./layout (+ ./pane_contents/).
 stage_session() {
-	local session="$1" layout_file="$(snapshot_layout_file "save")"
+	local session="$1" layout_file="$(snapshot_layout_file "save")" line
 	staging_empty
 	local FAILED_CALLS="$PERSIST_STAGING/failed_calls"
 	: > "$FAILED_CALLS"
@@ -308,7 +315,8 @@ stage_session() {
 	if is_session_grouped "$session"; then
 		# grouped sessions share the original session's layout, so we only
 		# record the grouping itself - never panes, windows or pane contents.
-		dump_grouped_session_line "$session" > "$layout_file"
+		line="$(dump_grouped_session_line "$session")"
+		printf '%s\n' "$line" > "$layout_file" || note_failure
 	else
 		{
 			dump_panes
@@ -402,7 +410,7 @@ state_still_allows_save() {
 # Says that automatic saving is paused because a restore was killed. Once a client has
 # seen it, the state keeps it from being said again.
 report_interrupted_restore() {
-	local message="tmux-persist: the restore of '$session' was interrupted. Automatic saving of it is paused until you restore it again or save it with the save key."
+	local message="tmux-persist: restore of '$session' interrupted. Autosave paused until fully restored or saved by key."
 	if display_message "$message"; then
 		session_state_set "$SAVE_TARGET" "$state" "unfinished"
 	else

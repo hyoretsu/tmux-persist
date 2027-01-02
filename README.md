@@ -106,6 +106,9 @@ Add this line to the bottom of `.tmux.conf`:
 
     run-shell ~/clone/path/persist.tmux
 
+The path can have spaces if you quote it, as in
+`run-shell "'/clone path/persist.tmux'"`. Avoid `'`, `"`, `$`, `\` and `#` in it.
+
 Reload TMUX environment with: `$ tmux source-file ~/.tmux.conf`.
 You should now be able to use the plugin.
 

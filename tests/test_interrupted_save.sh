@@ -353,6 +353,68 @@ arm "list-windows -t $work_b -F #{window_flags}*" "$again; $fail"
 save work-b
 rm -f "$BIN_DIR/armed"
 assert_unchanged "$before" "the windows of a grouped session fail: nothing in the persist dir changed"
+# Of a grouped session, the last window (":2") and the active one (":1") are saved. One
+# after another, each list of its windows fails, once. Then it is saved with both, or not
+# at all, and the save says which.
+group_line() { layout work-b | tr '\t' ' '; }
+list_fails() { # number of the list
+	: > "$BIN_DIR/lists"
+	arm "list-windows -t $work_b *" "$again; echo >> '$BIN_DIR/lists'
+		[ \"\$(/usr/bin/wc -l < '$BIN_DIR/lists' | /usr/bin/tr -d ' ')\" != $1 ] || { : > '$BIN_DIR/failed'; exit 1; }"
+}
+active=1 last=2
+tmuxp select-window -t work-b:1
+number=0 wrong=""
+while [ "$number" -lt 20 ]; do
+	number=$((number + 1))
+	tmuxp select-window -t "work-b:$last"
+	tmuxp select-window -t "work-b:$active"
+	save work-b
+	# The other way round, so that there is something new to save.
+	swap="$active" active="$last" last="$swap"
+	tmuxp select-window -t "work-b:$active"
+	before="$(state)"
+	next_second
+	rm -f "$BIN_DIR/failed"
+	list_fails "$number"
+	: > "$BIN_DIR/calls"
+	tmuxp run-shell "$PLUGIN_DIR/scripts/save.sh work-b"
+	rm -f "$BIN_DIR/armed"
+	said="$(\grep -oE 'environment saved|not saved|no session named' "$BIN_DIR/calls" | sort -u | tr '\n' ' ')"
+	rm -f "$BIN_DIR/calls"
+	[ -e "$BIN_DIR/failed" ] || break
+	if [ "$said" = "not saved " ] || [ "$said" = "no session named " ]; then
+		[ "$(state)" = "$before" ] || wrong="$wrong; list $number: not saved, but the files changed"
+	elif [ "$said" != "environment saved " ] || [ "$(group_line)" != "grouped_session work-b work :$last :$active" ]; then
+		wrong="$wrong; list $number: says '$said', and has '$(group_line)' instead of ':$last :$active'"
+	fi
+done
+[ "$number" -gt 1 ] && _ok "a list of a grouped session's windows fails: as planned" || _ko "a list of a grouped session's windows fails: as planned"
+assert_eq "$wrong" "" "a list of a grouped session's windows fails: both windows are saved, or nothing"
+assert_eq "$(group_line)" "grouped_session work-b work :$last :$active" "no list fails: the last and the active window are saved"
+rm -f "$BIN_DIR/failed" "$BIN_DIR/lists"
+
+# A session that has only ever shown one window has no last one. That is no failure.
+tmuxp new-session -d -s work-c -t work
+save work-c
+assert_eq "$(layout work-c | cut -f 1-4 | tr '\t' ' ')" "grouped_session work-c work :" "a grouped session without a last window is saved"
+# Nor must the others stay unsaved because one can't be read, or closes at that moment.
+show zz: OTHERS_1
+show work:0.0 OTHERS_1
+next_second
+arm "list-windows -t $work_b -F #{window_flags}*" "$again; $fail"
+save all
+rm -f "$BIN_DIR/armed"
+assert_contains "$(contents work 0.0)" "OTHERS_1" "the windows of a grouped session fail: its original is saved"
+assert_contains "$(contents zz 0.0)" "OTHERS_1" "the windows of a grouped session fail: a session after it is saved"
+show zz: OTHERS_2
+show work:0.0 OTHERS_2
+next_second
+arm "list-windows -t $(target work-c) *" "tmux kill-session -t work-c"
+save all
+fired "a grouped session closes before its windows are read"
+assert_contains "$(contents work 0.0)" "OTHERS_2" "a grouped session closes before its windows are read: its original is saved"
+assert_contains "$(contents zz 0.0)" "OTHERS_2" "a grouped session closes before its windows are read: a session after it is saved"
 save wor
 assert_no_file "$TEST_PERSIST_DIR/wor_last" "the start of a session's name is not its name"
 

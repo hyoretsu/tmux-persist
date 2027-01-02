@@ -76,6 +76,9 @@ wrote it: only the arguments that replace `*` are quoted.
 - A program whose path has a space can be taken for another one:
   `/opt/top secret/deploy` looks like `/opt/top` with an argument, so it is typed
   if `top` is on the list, and the shell looks for `/opt/top`.
+- Some tools print other text for a newline in an argument: `ps` on macOS prints `\012`,
+  and on Linux `ps` and newer versions of `pgrep` print a space. The command is then
+  saved and typed with that text.
 - The snapshot does not say which save strategy was used. Text that ends in a space
   and has a backslash before each special character, or words like `$'...'`, is
   taken for `linux_procfs` output and unescaped.

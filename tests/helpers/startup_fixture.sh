@@ -66,7 +66,7 @@ start_with_plugin() { # [config line...]
 		echo "set -g default-command '$SHELL_COMMAND'"
 		default_options | sed 's/^/set -g /'
 		[ "$#" -eq 0 ] || printf '%s\n' "$@"
-		echo "run-shell '$PLUGIN_DIR/persist.tmux'"
+		echo "run-shell \"'$PLUGIN_DIR/persist.tmux'\""   # quoted for tmux, and for its shell
 	} > "$SERVER_CONFIG"
 	start_server
 	SERVER_CONFIG=""

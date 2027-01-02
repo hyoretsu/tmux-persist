@@ -68,6 +68,11 @@ wrote it: only the arguments that replace `*` are quoted.
   in a locale that is not UTF-8. A shell would take them as key presses.
 - A command is also not restored if an argument needs quotes and the strategy has
   a quote or a backslash before `*`, as in `"~foo->sh -c 'foo *'"`.
+- The terminal keeps only 1023 bytes (4095 on Linux) while no line editor reads them. In a
+  shell without one, such as `dash`, a longer command is not typed. If several entries
+  match one program and their commands are longer than that together, a shell with a line
+  editor gets none of them. A shell without one gets them after up to 10 seconds, so don't
+  type in its pane before that. A message names each program that was not started.
 - A program whose path has a space can be taken for another one:
   `/opt/top secret/deploy` looks like `/opt/top` with an argument, so it is typed
   if `top` is on the list, and the shell looks for `/opt/top`.

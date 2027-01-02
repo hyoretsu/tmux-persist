@@ -72,8 +72,8 @@
   not started and sessions that were skipped. Scripts find it on stderr.
 - If `@persist-processes` gives several commands for one program, and together they are too
   long for the terminal (1023 bytes, 4095 on Linux), none of them is typed, and a message
-  names the program. Before, part of them could be lost. A shell without a line editor still
-  gets them, after up to 10 seconds.
+  names the program. Before, part of them could be lost. A shell without a line editor, such
+  as `dash`, still gets them, after up to 10 seconds, if none of them alone is too long.
 - Turning auto-restore on in a running server no longer replaces panes of sessions that
   are older than a minute.
 - A session whose name continues like a snapshot file of another one, such as

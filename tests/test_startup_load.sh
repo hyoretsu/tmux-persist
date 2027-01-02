@@ -253,11 +253,12 @@ turned_on_later() {
 }
 restores_of_one() { starts_of saved_one; }
 
-# The load is ended by TERM after it has set the marker, and before its restore has begun.
+# The load is ended after it has set the marker, and before its restore has begun.
 ended_before_restore() {
-	local label when
-	for when in "right after the marker is set" "as the restore starts"; do
+	local label when signal
+	for when in "right after the marker is set" "as the restore starts" "right after the marker is set, by HUP"; do
 		label="the load is ended $when"
+		case "$when" in *HUP) signal=HUP ;; *) signal=TERM ;; esac
 		new_server
 		lone_snapshot one two
 		case "$when" in
@@ -267,7 +268,7 @@ ended_before_restore() {
 		start_group load "$PLUGIN_DIR/persist.tmux"
 		if held_at point; then
 			assert_eq "$(marker)" 1 "$label: the marker is set by then"
-			kill_group "$started" TERM
+			kill_group "$started" "$signal"
 			finish_children load
 		fi
 		finish_run load
@@ -304,6 +305,37 @@ ended_without_restore() {
 	assert_restored "$label" a_first m_later
 	assert_eq "$(marker)" "done" "$label: the marker says that it is done"
 	end_startup_case "$label"
+}
+
+# Only restore.sh is ended, before it can do anything about the marker itself. After KILL,
+# nobody knows how far it came, so automatic saves stay paused.
+restore_ended_alone() {
+	local label signal child
+	for signal in TERM KILL; do
+		label="only restore.sh is ended by $signal as it starts"
+		new_server
+		lone_snapshot a_first m_later
+		si_hold point load before 'tmux display-message -p #{pid}*'
+		start_run load "$PLUGIN_DIR/persist.tmux"
+		if held_at point; then
+			child="$(pgrep -P "$(pgrep -P "$started" -f 'persist\.tmux _load')" -f 'restore\.sh')"
+			assert_eq "$(echo "$child" | grep -c '^[0-9][0-9]*$')" 1 "$label: setup: the process that restores"
+			[ -z "$child" ] || kill "-$signal" $child
+			si_go point
+		fi
+		finish_run load
+		finish_children load
+		assert_only_sessions "$label"
+		new_idle m_later
+		if [ "$signal" = TERM ]; then
+			assert_eq "$(marker)" "done" "$label: the marker says that it is done"
+			assert_saves "$label" m_later
+		else
+			assert_eq "$(marker)" 1 "$label: the marker stays"
+			assert_skips "$label" m_later
+		fi
+		end_startup_case "$label"
+	done
 }
 
 # The second load is ended by TERM right after it has asked for the marker, which the first
@@ -363,6 +395,6 @@ loaded_again_meanwhile() {
 
 startup_setup
 run_cases no_call_is_answered two_loads server_replaced ended_before_restore ended_without_restore \
-	second_load_ended age_limit turned_on_later loaded_again_meanwhile
+	restore_ended_alone second_load_ended age_limit turned_on_later loaded_again_meanwhile
 restore_teardown
 finish

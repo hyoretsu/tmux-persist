@@ -51,8 +51,8 @@ si_setup() { # folder
 			printf '[ -z "$SI_ACTIVE" ] || { echo "%s $*" >> %q; exit 97; }\n' "$tool" "$dir/control/nested"
 			printf 'export SI_ACTIVE=1\n'
 			printf 'T=%q R=%q C=%q\n' "$tool" "${!real}" "$dir/control"
-			printf 'READLINK=%q TAR=%q DATE_STYLE=%q LSOF=%q PGREP=%q\n' \
-				"$SI_REAL_readlink" "$SI_REAL_tar" "$date_style" "$lsof" "$pgrep"
+			printf 'READLINK=%q TAR=%q DATE=%q DATE_STYLE=%q LSOF=%q PGREP=%q\n' \
+				"$SI_REAL_readlink" "$SI_REAL_tar" "$SI_REAL_date" "$date_style" "$lsof" "$pgrep"
 			printf '. %q\n' "$dir/common.sh"
 		} > "$dir/bin/$tool"
 		/bin/chmod +x "$dir/bin/$tool"
@@ -210,15 +210,61 @@ fail() { # how
 	return 1
 }
 
+# Without a start time in the table, one that is asked for can't be told.
 ps_from_table() { # pid
-	local pid command
+	local pid command start="" answer="" column
 	while read -r pid command; do
 		[ "$pid" = "$1" ] || continue
+		[[ "$command" != @* ]] || { start="${command%% *}"; start="${start#@}"; command="${command#* }"; }
+		case "$args" in
+			*etime*|*lstart*)
+				for column in $(ps_columns); do
+					case "$column" in
+						etime) column="$(elapsed_since "$start")" || return ;;
+						lstart) column="$(start_date "$start")" || return ;;
+						args|command) column="$command" ;;
+						*) return 1 ;;
+					esac
+					answer="$answer${answer:+ }$column"
+				done
+				command="$answer" ;;
+		esac
 		case "$args" in *=*) ;; *) echo COMMAND ;; esac
 		printf '%s\n' "$command"
 		return 0
 	done < "$ps_table"
 	return 1
+}
+ps_columns() { # the names after each -o
+	local word next=false
+	for word in $args; do
+		case "$word" in
+			-o) next=true; continue ;;
+			-o*) word="${word#-o}" ;;
+			*) $next || continue ;;
+		esac
+		next=false
+		word="${word//=/}"
+		printf '%s\n' "${word//,/ }"
+	done
+}
+elapsed_since() { # epoch, as "ps -o etime": [[days-]hours:]minutes:seconds
+	local seconds
+	[ -n "$1" ] || return 1
+	seconds=$(( $(now) - $1 ))
+	[ "$seconds" -lt 86400 ] || printf '%02d-' $((seconds / 86400))
+	[ "$seconds" -lt 3600 ] || printf '%02d:' $((seconds % 86400 / 3600))
+	printf '%02d:%02d' $((seconds % 3600 / 60)) $((seconds % 60))
+}
+start_date() { # epoch
+	[ -n "$1" ] || return 1
+	if [ "$DATE_STYLE" = bsd ]; then LC_ALL=C "$DATE" -r "$1" '+%a %b %e %T %Y'; else LC_ALL=C "$DATE" -d "@$1" '+%a %b %e %T %Y'; fi
+}
+now() { # by the clock that the run sees
+	local value="+0"
+	[ ! -f "$C/clock.epoch" ] || value="$(<"$C/clock.epoch")"
+	case "$value" in [+-]*) value=$(( $("$DATE" +%s) + value )) ;; esac
+	echo "$value"
 }
 
 ps_pid() { # prints the process asked for with -p
@@ -439,7 +485,8 @@ si_clock() { # names <seconds> | epoch <number>|+<seconds>|-<seconds>|real
 }
 
 # terminal: answers "ps -o pid= -t <terminal>" where ps is blocked too, and refuses
-# any other call with -t.
+# any other call with -t. A line of the table is "<pid> <command>", or "<pid> @<epoch> <command>"
+# with the time when the process was started.
 si_ps() { # real | table <file> | fail | terminal [table file]
 	if [ "$1" = real ]; then
 		/bin/rm -f "$SI_DIR/control/ps"

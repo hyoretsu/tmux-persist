@@ -308,6 +308,65 @@ by_hand_ended() {
 	done
 }
 
+# After KILL, the number of its process can go to another program. This one has all words of
+# the restore's command line, and was started later.
+by_hand_number_reused() {
+	local label="restore.sh all by hand" began killed other option=@persist-restoring-all value
+	new_server off
+	lone_snapshot a_first m_later
+	began="$(date +%s)"
+	si_hold begun all before 'tmux *'
+	start_group all "$RESTORE" quiet all
+	killed="$started"
+	if held_at begun; then
+		echo "$killed @$began bash $RESTORE quiet all" > "$WORK/processes"
+		si_ps terminal "$WORK/processes"
+		next_gate begun first all before 'tmux *new-session*'
+		new_idle m_later
+		assert_skips "$label, while it works" m_later
+		si_clock epoch +600
+		assert_skips "$label, after ten minutes of work" m_later
+		kill_group "$killed"
+		finish_children all
+	fi
+	finish_run all
+	value="$(tmuxp show-options -gqv "$option")"
+	assert_contains "$value" "$killed" "setup: $option has the number of the killed restore"
+	/bin/sleep 300 &
+	other=$!
+	tmuxp set -g "$option" "${value//$killed/$other}"
+	echo "$other @$((began + 590)) vim $RESTORE quiet all" > "$WORK/processes"
+	assert_saves "$label, killed, and another program has its number" m_later
+	kill "$other"
+	wait "$other" 2>/dev/null
+	end_startup_case "$label"
+}
+
+# Two runs by hand. The first one does not know m_later, and ends first.
+by_hand_twice() {
+	local label="restore.sh all by hand, twice"
+	new_server off
+	lone_snapshot a_first
+	si_hold first one before 'tmux *new-session*'
+	start_restore_run one quiet all
+	if held_at first; then
+		lone_snapshot m_later
+		si_hold second two before 'tmux *new-session*'
+		start_restore_run two quiet all
+		if held_at second; then
+			si_go first
+			finish_run one
+			new_idle m_later
+			assert_skips "$label, the first one has ended" m_later
+			si_go second
+		fi
+		finish_run two
+	fi
+	finish_run one
+	assert_started_once "$label" saved_a_first saved_m_later
+	end_by_hand "$label"
+}
+
 # With KILL, nothing can say that the restore has ended.
 killed_and_saved() {
 	local label="after a killed restore" first
@@ -438,6 +497,7 @@ _is_finished() { [[ "$(state_of "$1")" == done-* ]]; }
 
 startup_setup
 run_cases option_values which_servers nothing_saved names_and_damage live_sessions \
-	killed saved_meanwhile by_hand_meanwhile by_hand_ended killed_and_saved other_restores option_off
+	killed saved_meanwhile by_hand_meanwhile by_hand_ended by_hand_number_reused by_hand_twice \
+	killed_and_saved other_restores option_off
 restore_teardown
 finish

@@ -5,6 +5,7 @@ CURRENT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 source "$CURRENT_DIR/../scripts/foreground_helpers.sh"
 
 PANE_PID="$1"
+PANE_TTY="$2"   # can be missing
 
 exit_safely_if_empty_ppid() {
 	if [ -z "$PANE_PID" ]; then
@@ -22,10 +23,10 @@ full_command() {
 	[ "$(uname)" != "Linux" ] || list="-af"
 	# The "." keeps newlines at the end.
 	processes="$(\pgrep "$list" -d "$delimiter" -P "$PANE_PID" 2>/dev/null || \pgrep -lf -P "$PANE_PID"; echo .)"
-	# ps is slow, so it is only asked if there is a choice. Without an answer, the first
+	# ps can be slow, so it is only asked if there is a choice. Without an answer, the first
 	# process is saved.
 	if [[ "$processes" == *"$delimiter"* ]]; then
-		child="$(foreground_child "$PANE_PID")" && child="${child:-none}" || child=""
+		child="$(foreground_child "$PANE_PID" "$PANE_TTY")" && child="${child:-none}" || child=""
 	fi
 	printf '%s' "${processes%.}" |
 		LC_ALL=C awk -v delimiter="$delimiter" -v child="$child" '

@@ -97,6 +97,8 @@ pane_format() {
 	format+="${delimiter}"
 	format+=":#{pane_pid}"
 	format+="${delimiter}"
+	format+=":#{pane_tty}"
+	format+="${delimiter}"
 	format+="#{history_size}"
 	echo "$format"
 }
@@ -156,13 +158,13 @@ strategy_locale() {
 }
 
 pane_full_command() {
-	local pane_pid="$1" strategy_locale="$2"
+	local pane_pid="$1" pane_tty="$2" strategy_locale="$3"
 	local strategy_file="$(_save_command_strategy_file)"
 	# execute strategy script to get pane full command
 	if [ -n "$strategy_locale" ]; then
-		LC_ALL="$strategy_locale" "$strategy_file" "$pane_pid"
+		LC_ALL="$strategy_locale" "$strategy_file" "$pane_pid" "$pane_tty"
 	else
-		"$strategy_file" "$pane_pid"
+		"$strategy_file" "$pane_pid" "$pane_tty"
 	fi
 }
 
@@ -255,7 +257,7 @@ dump_grouped_session_line() {
 dump_panes() {
 	local full_command strategy_locale="$(strategy_locale)"
 	dump_panes_raw |
-		while IFS=$d read -r line_type session_name window_number window_active window_flags pane_index pane_title dir pane_active pane_command pane_pid history_size; do
+		while IFS=$d read -r line_type session_name window_number window_active window_flags pane_index pane_title dir pane_active pane_command pane_pid pane_tty history_size; do
 			# not saving panes from grouped sessions
 			if is_session_grouped "$session_name"; then
 				continue
@@ -263,7 +265,7 @@ dump_panes() {
 			pane_pid="${pane_pid#:}"
 			full_command=""
 			# A pane that stays after its program has ended has no pid.
-			[ -z "$pane_pid" ] || full_command="$(pane_full_command "$pane_pid" "$strategy_locale")"
+			[ -z "$pane_pid" ] || full_command="$(pane_full_command "$pane_pid" "${pane_tty#:}" "$strategy_locale")"
 			# Never saved in part: a newline or tab would also forge a layout line
 			# or field.
 			case "$full_command" in *$'\n'*|*$'\t'*) full_command="" ;; esac

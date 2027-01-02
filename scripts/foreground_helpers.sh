@@ -1,14 +1,19 @@
 # For the save strategies. Prints the child of the shell $1 that is in the foreground of its
 # terminal, or that leads to the program there: a script or a second shell, not what runs in
 # it. Of a pipeline that is the first program. Prints "<pid> <command line>", or only the
-# pid without "args" as $2.
+# pid without "args" as $3.
+#
+# $2 is the terminal. Listing only its processes is much faster than listing all, where
+# the system is slow at that, but without it they are all listed.
 #
 # Returns 1 if the shell itself is in the foreground or if that can't be told, and prints
 # the first child then, if there is one. Returns 2 if ps doesn't know the columns (BusyBox)
 # or can't be run. Otherwise the answer counts, also if it is empty: no other child is in
 # the foreground.
 foreground_child() {
-	\ps -awwo "stat,pid,ppid,pgid,tpgid${2:+,$2}" 2>/dev/null |
+	local which=(-a)
+	[ -z "$2" ] || which=(-t "$2")   # with both, Linux lists all
+	\ps "${which[@]}" -wwo "stat,pid,ppid,pgid,tpgid${3:+,$3}" 2>/dev/null |
 		LC_ALL=C awk -v shell="$1" '
 			# Forgets the way it went, so it ends even if the list has a circle.
 			function child_above(pid,    up) {

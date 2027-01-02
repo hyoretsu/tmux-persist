@@ -5,6 +5,7 @@ CURRENT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 source "$CURRENT_DIR/../scripts/foreground_helpers.sh"
 
 PANE_PID="$1"
+PANE_TTY="$2"   # can be missing
 
 exit_safely_if_empty_ppid() {
 	if [ -z "$PANE_PID" ]; then
@@ -14,7 +15,7 @@ exit_safely_if_empty_ppid() {
 
 full_command() {
 	local child
-	child="$(foreground_child "$PANE_PID" "args")"
+	child="$(foreground_child "$PANE_PID" "$PANE_TTY" "args")"
 	if [ "$?" -ne 2 ]; then
 		printf '%s\n' "${child#* }"
 		return

@@ -145,10 +145,13 @@ _has_line_editor() { # terminal
 # same call.
 # A shell with a line editor lets the terminal collect the other lines while the first one
 # runs, so all of them together must not be too long. A shell that is still starting looks
-# like one without a line editor, which gets such lines only at the last try.
+# like one without a line editor, which gets such lines only at the last try. Once a dash
+# has waited that long, later ones of this run get them at once. Others don't: bash and zsh
+# can take longer than that to start.
 # The text goes through a buffer, because send-keys types into every pane of a window with
 # synchronize-panes. It is there only during that one call, so it never stays behind.
 # Returns 1, 3, 4 and 5 like restore_pane_process.
+DASH_HAS_WAITED=""
 _type_command() { # pane text ["true" for the last try]
 	local unused long="" together="" raw="" buffer="persist-$$"
 	# Newer versions change control characters without "-S".
@@ -159,7 +162,8 @@ _type_command() { # pane text ["true" for the last try]
 	[ -z "$long" ] || _has_line_editor "$PANE_TERMINAL" || return 4
 	if [ -n "$together" ]; then
 		! _has_line_editor "$PANE_TERMINAL" || return 5
-		[ -n "$3" ] || return 1
+		[ "$PANE_SHELL" != "dash" ] || [ -z "$3" ] || DASH_HAS_WAITED="true"
+		[ -n "$3" ] || { [ "$PANE_SHELL" = "dash" ] && [ -n "$DASH_HAS_WAITED" ]; } || return 1
 	fi
 	unused="#{&&:#{==:#{pane_id} #{pane_in_mode} #{?pane_dead,1,0},$1 0 0},#{==:#{pane_current_command},$PANE_SHELL}}"
 	call_printed typed "$(printf '%s\r' "$2" | on_server load-buffer -b "$buffer" - "$THEN" if-shell -F -t "$1" "$unused" \

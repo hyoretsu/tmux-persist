@@ -31,7 +31,7 @@ Issues are sorted into four buckets:
 - **Auto-save** (`client-detached` / `session-closed`) **+ auto-restore**
   (`session-created`) — "auto restore / restore from CLI / save on detach" all
   resolved.
-- **Trailing-prompt / blank-line stripping** (`save.sh` `pane_prompt_at_bottom`,
+- **Trailing-prompt / blank-line stripping** (`save.sh` `capture_filter`,
   `strip_trailing_prompt`) — ghost / duplicate prompts resolved.
 - **Shell-history save feature REMOVED** — no `fc` / `history -w/-r` anywhere;
   the entire bash/zsh/fish history class is gone.

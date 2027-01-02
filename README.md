@@ -49,7 +49,8 @@ server), run `scripts/restore.sh all` - see
 Saving and restoring also happen **automatically**: sessions are saved on
 detach, disconnect and exit, and restored when a session is (re)created. See
 [automatic saving and restoring](docs/auto_save_and_restore.md). Disable with
-`@persist-save-on-exit 'off'` / `@persist-auto-restore 'off'`.
+`@persist-save-on-exit 'off'` / `@persist-auto-restore 'off'`. To bring back every saved
+session when tmux starts, set `@persist-startup-restore 'on'`.
 
 ### About
 
@@ -76,7 +77,7 @@ Optional:
 - [restoring AI agent CLI sessions](docs/restoring_agent_sessions.md) (`claude`, `codex`, `copilot`, `cursor-agent`, `agy`, `gemini`, `opencode`)
 - [restoring a previously saved environment](docs/restoring_previously_saved_environment.md)
 
-Requirements / dependencies: `tmux 1.9` or higher, `bash`.
+Requirements / dependencies: `tmux 3.2` or higher, `bash`.
 
 Tested and working on Linux, OSX and Cygwin.
 
@@ -105,6 +106,9 @@ Add this line to the bottom of `.tmux.conf`:
 
     run-shell ~/clone/path/persist.tmux
 
+The path can have spaces if you quote it, as in
+`run-shell "'/clone path/persist.tmux'"`. Avoid `'`, `"`, `$`, `\` and `#` in it.
+
 Reload TMUX environment with: `$ tmux source-file ~/.tmux.conf`.
 You should now be able to use the plugin.
 
@@ -126,19 +130,28 @@ You should now be able to use the plugin.
   environment (`@persist-dir`).
 - [Automatic saving and restoring](docs/auto_save_and_restore.md) on detach,
   disconnect, exit and session creation (`@persist-save-on-exit`,
-  `@persist-auto-restore`).
+  `@persist-auto-restore`), and of everything when tmux starts
+  (`@persist-startup-restore`, off by default).
 - Snapshots older than 7 days are erased automatically. Change the window
-  with `set -g @persist-delete-backup-after '<days>'`. When all of a session's
-  snapshots expire, the session is forgotten entirely (its `last` pointer and
-  pane contents go too).
+  with `set -g @persist-delete-backup-after '<days>'`. The latest snapshot of each
+  session is always kept, however old it is.
 - Optionally cap how many snapshots each session keeps with
   `set -g @persist-max-snapshots '<n>'` (default `0` = unlimited). Extras beyond
-  the newest `n` are erased regardless of age.
+  the newest `n` are erased once they are an hour old.
 - A save whose content (layout + pane contents) is identical to the session's
   latest snapshot writes no new file — the existing snapshot's timestamp is
   refreshed instead, so frequent auto-saves on detach don't pile up duplicates.
   Disable with `set -g @persist-skip-unchanged 'off'` to always write a new
   snapshot.
+- Unnamed sessions are saved like any other, by default. tmux names a session
+  started without a name (plain `tmux` / `tmux new`) with a number (`0`, `1`,
+  …). The numbers start over with each server, so after a restart plain `tmux`
+  creates session `0` and the snapshot saved as `0` is restored into it. Opt out
+  with `set -g @persist-save-unnamed 'off'` to skip unnamed sessions and avoid
+  littering the persist dir with `8_last` snapshots. A session you named with a
+  number yourself is skipped too if that number is also tmux's internal id for
+  it, e.g. `tmux new -s 0` as the first session: tmux has no way to tell the two
+  apart. A manual save names the sessions it skips, automatic saves don't.
 - Each snapshot bundles its layout and pane contents in one file by default.
   Store them apart with `set -g @persist-snapshot-format 'separate'`. See
   [restoring pane contents](docs/restoring_pane_contents.md) for what a snapshot

@@ -37,7 +37,24 @@ tmuxp kill-session -t one
 tmuxp kill-session -t two
 tmuxp kill-session -t three
 
+# Each session that this creates also starts the plugin's own hook, whose restore can
+# replace the pane once more, or begin only after the wrapper has ended. So the hook
+# notes the session's id at its end.
+ended="$TEST_PERSIST_DIR/.hooks-ended"
+hook="$(tmuxp show-hooks -g session-created | sed -n 's/^session-created\(\[0\]\)* //p')"
+assert_contains "$hook" "restore.sh" "the plugin's own hook is installed"
+tmuxp set-hook -g session-created "${hook%\"}; echo '#{hook_session}' >> '$ended'\""
+restores_ended() {
+	local name id
+	for name in one two three; do
+		id="$(tmuxp list-sessions -F '#{session_name} #{session_id}' | sed -n "s/^$name //p")"
+		[ -n "$id" ] && \grep -qxF "$id" "$ended" 2>/dev/null || return 1
+	done
+	[ -z "$(find "$TEST_PERSIST_DIR" -name '.restore.*')" ]
+}
+
 tmuxp run-shell "$PLUGIN_DIR/scripts/continuum_restore_compat.sh"
+poll_until 20 restores_ended && _ok "every restore has ended" || _ko "every restore has ended"
 
 # Poll rather than a fixed sleep: pane-content-restore for 3 sequential
 # sessions has enough timing variance under load that a fixed sleep here

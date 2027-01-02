@@ -48,13 +48,14 @@ See [restoring pane contents](restoring_pane_contents.md).
 |---|---|---|
 | `@persist-dir` | `~/.tmux/persist` (or `$XDG_DATA_HOME/tmux/persist`) | Where snapshots are stored. `$HOME`, `$HOSTNAME` and `~` are expanded; see [save dir](save_dir.md). |
 | `@persist-snapshot-format` | `together` | `'together'`: one `<session>_<ts>.tgz` per snapshot. `'separate'`: a `<session>_<ts>.txt` layout plus a `<session>_<ts>_pane_contents.tgz`. Restore auto-detects either. |
+| `@persist-skip-unchanged` | `on` | Skip writing a snapshot whose content is identical to the session's latest one; the existing snapshot's mtime is refreshed instead. `'off'` always writes a new snapshot. |
 
 ## Retention
 
 | Option | Default | Description |
 |---|---|---|
-| `@persist-delete-backup-after` | `7` | Erase snapshots older than this many days (on save and at server start). When a session's last snapshot expires, the session is forgotten entirely. |
-| `@persist-max-snapshots` | `0` | Keep at most this many snapshots per session (newest kept). `0` = unlimited. Composes with the age window. |
+| `@persist-delete-backup-after` | `7` | Erase snapshots older than this many days (on save and at server start). The latest snapshot of each session is always kept, however old it is. |
+| `@persist-max-snapshots` | `0` | Keep at most this many snapshots per session (newest kept). `0` = unlimited. Composes with the age window. Snapshots less than an hour old are not erased yet, so there can be more for a while. |
 
 ## Automatic save / restore
 
@@ -62,6 +63,8 @@ See [restoring pane contents](restoring_pane_contents.md).
 |---|---|---|
 | `@persist-save-on-exit` | `on` | Auto-save on `client-detached` and `session-closed` (detach, disconnect, exit). `'off'` removes the hooks. |
 | `@persist-auto-restore` | `on` | Auto-restore a session's contents when a session of that name is created. `'off'` removes the hook. |
+| `@persist-save-unnamed` | `on` | Save sessions with no explicit name (numeric tmux names like `0`, `1`, …). On by default so nothing is ever silently skipped. The numbers start over with each server, so after a restart plain `tmux` creates session `0` and restores the snapshot saved as `0`. `'off'` skips them to avoid persist-dir clutter. |
+| `@persist-startup-restore` | `off` | `'on'` restores all saved sessions when the tmux server starts. The first terminal waits for them, for at most 60 seconds. Only on a server whose socket is called `default`. See [restore everything when tmux starts](auto_save_and_restore.md#restore-everything-when-tmux-starts). |
 
 See [automatic saving and restoring](auto_save_and_restore.md), which also
 covers saving on `Ctrl-d` via shell integration.
@@ -70,7 +73,7 @@ covers saving on `Ctrl-d` via shell integration.
 
 | Option | Default | Description |
 |---|---|---|
-| `@persist-never-overwrite` | `''` | Set to any non-empty value to never overwrite a freshly created single pane during restore (disables the "restore from scratch" overwrite). |
+| `@persist-never-overwrite` | `''` | Set to any non-empty value to never replace the single pane of a new session during restore. See [what a restore replaces](auto_save_and_restore.md#what-a-restore-replaces). |
 | `@persist-hook-<name>` | — | Run a shell command at a lifecycle point. See [hooks](hooks.md). Points: `post-save-layout`, `post-save-all`, `pre-restore-all`, `pre-restore-pane-processes`, `post-restore-all`. |
 
 ## Exposed by the plugin (read-only)
@@ -85,5 +88,6 @@ without hardcoding paths:
 
 ## Internal (do not set)
 
-`@persist-initialized` and `@persist-legacy-warned` are per-server markers the
-plugin manages itself.
+`@persist-initialized`, `@persist-legacy-warned`, `@persist-restoring-all`,
+`@persist-startup`, `@persist-startup-late` and `@persist-startup-owner` are
+per-server markers the plugin manages itself.

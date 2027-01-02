@@ -1,5 +1,6 @@
 # Restoring programs
   - [General instructions](#general-instructions)
+  - [How a saved command is typed](#typed)
   - [Clarifications](#clarifications)
   - [Working with NodeJS](#nodejs)
   - [Restoring Mosh](#mosh)
@@ -49,6 +50,40 @@ contains space-separated list of additional programs to restore.
 
   This option is primarily useful for experimentation (e.g., to find out which
   program is recognized in a pane).
+
+### How a saved command is typed <a name="typed"></a>
+
+A command is restored by typing it into the pane's shell. Its arguments are data,
+so any word with a character that is special to a shell is quoted first. A saved
+`tail -f a;b` is typed as `tail -f 'a;b'`, and `b` is not run. Shell syntax
+belongs in the part of `@persist-processes` after `->`, which is typed as you
+wrote it: only the arguments that replace `*` are quoted.
+
+- The original quotes are not known, so an argument with a space is restored as
+  two arguments. The `linux_procfs` save strategy keeps such arguments whole.
+- Commands saved by the `gdb` save strategy are quoted too, so `~`, variables,
+  globs and quotes in them are no longer expanded.
+- A command is not restored if its arguments contain control characters (such as
+  a newline, a tab or an escape sequence), or non-ASCII characters while tmux runs
+  in a locale that is not UTF-8. A shell would take them as key presses.
+- A command is also not restored if an argument needs quotes and the strategy has
+  a quote or a backslash before `*`, as in `"~foo->sh -c 'foo *'"`.
+- The terminal keeps only 1023 bytes (4095 on Linux) while no line editor reads them. In a
+  shell without one, such as `dash`, a longer command is not typed. If several entries
+  match one program and their commands are longer than that together, a shell with a line
+  editor gets none of them. A shell without one gets them after up to 10 seconds, so don't
+  type in its pane before that. A message names each program that was not started.
+- A program whose path has a space can be taken for another one:
+  `/opt/top secret/deploy` looks like `/opt/top` with an argument, so it is typed
+  if `top` is on the list, and the shell looks for `/opt/top`.
+- Some tools print other text for a newline in an argument: `ps` on macOS prints `\012`,
+  and on Linux `ps` and newer versions of `pgrep` print a space. The command is then
+  saved and typed with that text.
+- The snapshot does not say which save strategy was used. Text that ends in a space
+  and has a backslash before each special character, or words like `$'...'`, is
+  taken for `linux_procfs` output and unescaped.
+- With the `pgrep` save strategy on a system whose `pgrep` has no `-d` (BusyBox), a
+  command is only saved if it is the only process started from the pane's shell.
 
 ### Clarifications <a name="clarfications"></a>
 

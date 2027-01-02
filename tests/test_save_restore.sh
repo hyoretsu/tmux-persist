@@ -21,8 +21,8 @@ assert_contains     "$alpha_txt" "AAA_MARK" "alpha restored its own content (cap
 assert_not_contains "$alpha_txt" "BBB_MARK" "alpha did not get beta's content"
 
 # beta was never recreated/restored by restoring alpha
-assert_no_file "$TEST_PERSIST_DIR/save"    "save staging removed"
-assert_no_file "$TEST_PERSIST_DIR/restore" "restore staging removed"
+assert_eq "$(find "$TEST_PERSIST_DIR" -name save -o -name ".save.*")" "" "save staging removed"
+assert_eq "$(find "$TEST_PERSIST_DIR" -name restore -o -name ".restore.*")" "" "restore staging removed"
 
 # --- manual save targets only the given session ---
 make_session gamma GGG_MARK
@@ -54,6 +54,22 @@ for fmt in together separate; do
 	restore "fmt_$fmt"
 	assert_contains "$(pane_text "fmt_$fmt")" "FMT_${fmt}_MARK" "$fmt snapshot restored content"
 done
+
+# --- a group's original is its oldest session, also when the ids are $9 and $10 ---
+teardown
+setup
+for _ in 1 2 3 4 5 6 7 8; do tmuxp new-session -d -s unused; tmuxp kill-session -t unused; done
+tmuxp new-session -d -s group-a
+tmuxp split-window -t group-a
+tmuxp new-session -d -s group-b -t group-a
+group_state() { tmuxp list-panes -a -F '#{session_name} #{session_group} #{pane_index}' | \grep '^group'; }
+before="$(group_state)"
+assert_eq "$(tmuxp list-sessions -F '#{session_id}' | tr '\n' ' ')" '$0 $9 $10 ' "group: ids have a different number of digits"
+save all
+tmuxp kill-session -t group-a
+tmuxp kill-session -t group-b
+restore all
+assert_eq "$(group_state)" "$before" "group: restored with its panes"
 
 teardown
 finish

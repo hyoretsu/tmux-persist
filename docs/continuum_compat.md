@@ -14,11 +14,12 @@ no configuration needed.
 
 ## Caveats
 
-- Boot-time restore doesn't restore which pane/window had focus - that
-  needs a real attached client, which doesn't exist yet at that point.
-  Every session, window and pane still comes back; you just land on each
-  window's default pane. See
+- Boot-time restore skips sessions that were last saved long before the others. See
   [restoring a previously saved environment](restoring_previously_saved_environment.md).
+- tmux-persist can restore every session at startup by itself, with
+  [`@persist-startup-restore`](auto_save_and_restore.md#restore-everything-when-tmux-starts).
+  With that on you don't need `@continuum-restore`. If both are on, whichever comes second
+  changes nothing in sessions that are complete.
 - continuum's periodic save only runs while a client is attached and the
   status line is actually rendering - it can't cover a stretch where
   nothing is attached anywhere. See

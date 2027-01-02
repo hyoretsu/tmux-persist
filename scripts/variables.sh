@@ -58,13 +58,12 @@ overwrite_option="@persist-never-overwrite"
 hook_prefix="@persist-hook-"
 
 # Snapshots older than this many days are erased automatically (on save and on
-# server start). When all of a session's snapshots expire, its "last" pointer
-# and pane-contents archive are removed too.
+# server start), except for the latest one of each session.
 delete_backup_after_option="@persist-delete-backup-after"
 default_delete_backup_after="7" # days
 
 # Keep at most this many snapshots per session (the newest ones). Older extras
-# are erased regardless of age. 0 means unlimited (only age-based pruning).
+# are erased once they are an hour old. 0 means unlimited (only age-based pruning).
 max_snapshots_option="@persist-max-snapshots"
 default_max_snapshots="0"
 
@@ -94,6 +93,36 @@ default_save_on_exit="on"
 auto_restore_option="@persist-auto-restore"
 default_auto_restore="on"
 
-# Internal marker (set per server) so the one-time restore of sessions that
-# already exist when the plugin loads runs only once, not on every reload.
-initialized_option="@persist-initialized"
+# Restore all saved sessions when the server starts, while the first client waits. Only on
+# a server whose socket is called "default". Set to 'on' to enable.
+startup_restore_option="@persist-startup-restore"
+default_startup_restore="off"
+
+# Save sessions that have no explicit name. tmux names an unnamed session with a
+# number (0, 1, 2, ...), counting from 0 again on each server, so these are
+# usually throwaway sessions - but a session can also be deliberately,
+# explicitly named something that happens to look numeric (a ticket number, a
+# port, a year), and there is no way to tell the two apart with certainty
+# (see is_session_unnamed). Saved by default, like any other
+# session, so nothing is ever silently dropped out of the box; set to 'off' to
+# skip genuinely-unnamed sessions and reduce persist-dir clutter, accepting
+# the narrow residual risk that a deliberately-numeric name coincidentally
+# matching its own session gets skipped too (a manual save names every session
+# it skips).
+save_unnamed_option="@persist-save-unnamed"
+default_save_unnamed="on"
+
+# Internal options, set by the plugin for each server.
+# "1" once the plugin has looked at every session that existed when it was loaded. An
+# unset state of a session then means that its hook is still to come.
+marks_option="@persist-marks"
+# The age limit for "all" and for automatic restores, see restore_cutoff.
+restore_cutoff_option="@persist-restore-cutoff"
+# "1" while a startup restore is running, "done" once it has ended.
+startup_option="@persist-startup"
+# The process number of the plugin load that set it to "1".
+startup_owner_option="@persist-startup-owner"
+# "restoring-<pid>-all" while a "restore.sh all" by hand is running.
+restoring_all_option="@persist-restoring-all"
+# "1" once the user was told that @persist-startup-restore was turned on too late.
+startup_late_option="@persist-startup-late"

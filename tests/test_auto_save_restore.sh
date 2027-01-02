@@ -19,7 +19,10 @@ save proj
 tmuxp kill-session -t proj
 sleep 0.3
 tmuxp new-session -d -s proj            # fires session-created -> auto-restore
-sleep 1.5
+# The kill above queues a session-closed save ahead of this restore, so the
+# wait varies with machine load.
+proj_restored() { pane_text proj | \grep -q PROJ_AUTO_MARK; }
+poll_until 15 proj_restored
 assert_contains "$(pane_text proj)" "PROJ_AUTO_MARK" "auto-restore on session creation"
 
 # --- creating an unsaved session is a silent no-op ---

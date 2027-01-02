@@ -11,9 +11,9 @@ for locale in en_US.UTF-8 C.UTF-8; do
 done
 
 # Every payload calls "pwned <id>", found through $PATH and logging its argument.
-# Some tmux versions rewrite or reject ".", ":" or "$x" in session names, so a
+# tmux rewrites or rejects ".", ":" or "$x" in session names, so a
 # payload holding a marker path could fail to run for unrelated reasons.
-BIN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/persist-test-bin.XXXXXX")"
+new_test_folder BIN_DIR
 PWNED_LOG="$BIN_DIR/log"
 printf '#!/bin/sh\necho "$1" >> "%s"\n' "$PWNED_LOG" > "$BIN_DIR/pwned"
 chmod +x "$BIN_DIR/pwned"
@@ -107,7 +107,10 @@ assert_eq "$(id_of plain)" "" "a session named 'all' does not restore every sess
 # --- the restore of sessions that already exist when the plugin loads ---
 all_id="$(new_named all)"
 poll_until 10 has_text "$all_id:" MARK_all
+# As if the plugin had never been loaded, or this load would restore nothing anyway.
 tmuxp set -gu @persist-initialized
+tmuxp set -g @persist-marks ""
+tmuxp set -t "$all_id:" @persist-session ""
 load_plugin
 assert_eq "$(id_of plain)" "" "loading with a session named 'all' does not restore every session"
 tmuxp kill-session -t "$all_id"
@@ -133,7 +136,12 @@ tmuxp kill-session -t "$plain_id"
 victim="$(new_named victim)"
 panes="$(tmuxp list-panes -t "$victim:" -F '#{pane_id}')"
 id="$(new_named "$victim")"
+tmuxp rename-window -t "$id:" own-window
 save all
+assert_eq "$(tar xzOf "$TEST_PERSIST_DIR/$(name_of "$id")_last" ./layout 2>/dev/null | cut -f 1,4 | \grep '^window')" $'window\t:own-window' \
+	"id-like name: saved with its own window, not the other session's"
+# An older version saved the other session under it, which this link imitates.
+ln -sf "$(readlink "$TEST_PERSIST_DIR/victim_last")" "$TEST_PERSIST_DIR/${victim}_last"
 tmuxp kill-session -t "$(id_of "$victim")"
 new_named "$victim" >/dev/null
 wait_for_hooks
@@ -143,141 +151,12 @@ assert_eq "$(tmuxp list-panes -t "$victim:" -F '#{pane_id}')" "$panes" "id-like 
 tmuxp kill-session -t "$(id_of "$victim")"
 tmuxp kill-session -t "$victim"
 
-# --- newlines and tabs in a name must not forge layout lines (tmux up to 3.1
-# allows them, later versions reject or escape them) ---
-forge() { # id
-	printf 'x\npane\tforged\t0\t1\t-\t0\ttitle\t-/tmp\t1\tvim\t-vim --version;pwned %s;true ' "$1"
-}
-newest_id() { tmuxp list-sessions -F '#{session_id}' | \grep '^\$[0-9]*$' | sort -t '$' -k 2n | tail -1; }
-check_forged() { # id save-argument [end of the name]
-	rm -f "$TEST_PERSIST_DIR"/*
-	new_named "$(forge "$1")${3:-}" >/dev/null
-	tmuxp set -g @persist-auto-restore on
-	save "$2"
-	assert_no_file "$TEST_PERSIST_DIR/x_last" "newline and tab, save $2: session is not saved"
-	assert_eq "$(ls "$TEST_PERSIST_DIR" | \grep -c forged)" "0" "newline and tab, save $2: no part of the name is saved"
-	tmuxp kill-session -t "$(newest_id)"
-	id="$(new_named x)"
-	wait_for_hooks
-	poll_until 3 pwned "$1"
-	assert_not_pwned "$1" "newline and tab, save $2: forged command is not typed"
-	assert_eq "$(id_of forged)" "" "newline and tab, save $2: forged session is not restored"
-	tmuxp kill-session -t "$id"
-}
-probe="$(new_named $'a\tb' 2>/dev/null)"
-if [ -n "$probe" ] && [ "$(name_of "$probe")" = $'a\tb' ]; then
-	tmuxp kill-session -t "$probe"
-	check_forged forged-all  all
-	check_forged forged-name x
-	# BSD sort fails on invalid UTF-8. On a line of its own, it spares the forged one.
-	check_forged forged-bytes x $'\nj\ta\tb\tc\td\te\tf\tg\th\ti\t\377\376\t\351'
-
-	# list-panes and list-windows can resolve one target to different sessions: a
-	# window called like the target, in the newest session, wins for list-panes only
-	rm -f "$TEST_PERSIST_DIR"/*
-	id="$(new_named x)"
-	tmuxp new-session -d -s "$(forge unused)" -n x
-	save x
-	assert_no_file "$TEST_PERSIST_DIR/x_last" "newline and tab: checked for list-panes"
-	tmuxp kill-session -t "$(newest_id)"
-	tmuxp kill-session -t "$id"
-	new_named "$(forge unused)" >/dev/null
-	id="$(newest_id)"
-	sleep 1.1   # "newest" is judged in whole seconds
-	tmuxp new-session -d -s other -n x
-	save x
-	assert_no_file "$TEST_PERSIST_DIR/x_last" "newline and tab: checked for list-windows"
-	tmuxp kill-session -t other
-	tmuxp kill-session -t "$id"
-
-	# The session closes after its name was checked, and the target then matches the
-	# forged one. A stand-in for tmux, found first in $PATH by the plugin's scripts,
-	# closes it right before the listing that would be forged.
-	real_tmux="$(type -P tmux)"
-	race_fired() { [ ! -e "$BIN_DIR/armed" ]; }
-	saves_done() { [ "$(hook_fire_count "$BIN_DIR/saves")" -ge "$1" ]; }
-	arm_race() { # line-type session-to-close [session-to-close-after-the-listing]
-		: > "$BIN_DIR/armed"
-		cat > "$BIN_DIR/tmux" <<-EOF
-			#!/bin/sh
-			case "\$*" in *" -t x -F $1"*)
-				if rm "$BIN_DIR/armed" 2>/dev/null; then
-					# or the save for this one's exit overlaps, and may hide the result
-					"$real_tmux" set-hook -gu session-closed
-					"$real_tmux" kill-session -t '$2'
-					"$real_tmux" "\$@"
-					[ -z '${3:-}' ] || "$real_tmux" kill-session -t '${3:-}'
-					exit
-				fi ;;
-			esac
-			exec "$real_tmux" "\$@"
-		EOF
-		chmod +x "$BIN_DIR/tmux"
-	}
-	check_race() { # id line-type how(save|exit) forged-session(stays|closes)
-		local label="newline and tab, race in the $2 listing, $3, forged session $4" x forged other
-		rm -f "$TEST_PERSIST_DIR"/* "$BIN_DIR/saves"
-		x="$(new_named x)"
-		# a forged line of every type
-		new_named "$(forge "$1")"$'\t1\t0\nwindow\tforged\t0\t-w\ngrouped_session\tforged\tx\t-\t-' >/dev/null
-		forged="$(newest_id)"
-		if [ "$3" = "exit" ]; then
-			set_counter_hook post-save-all "$BIN_DIR/saves"
-			other="$(new_named a)"
-			tmuxp set -g @persist-save-on-exit on
-			load_plugin
-			arm_race "$2" "$x"
-			tmuxp kill-session -t "$other"
-			poll_until 20 saves_done 1
-			tmuxp set -g @persist-save-on-exit off
-			load_plugin
-		else
-			[ "$4" = "closes" ] && arm_race "$2" "$x" "$forged" || arm_race "$2" "$x"
-			save x
-		fi
-		rm -f "$BIN_DIR/tmux"
-		race_fired && _ok "$label: session closed in time" || _ko "$label: session closed in time"
-		tar xzOf "$TEST_PERSIST_DIR/x_last" ./layout 2>/dev/null >"$BIN_DIR/layout"
-		# With the forged session gone too, only lines of another type are caught.
-		[ "$4" = "closes" ] && sed "/^$2/d" "$BIN_DIR/layout" >"$BIN_DIR/other" && mv "$BIN_DIR/other" "$BIN_DIR/layout"
-		assert_eq "$(\grep -c "$(printf '\tforged\t')" "$BIN_DIR/layout")" "0" "$label: no forged line is saved"
-		[ "$4" = "closes" ] || tmuxp kill-session -t "$forged"
-		x="$(new_named x)"
-		wait_for_hooks
-		poll_until 3 pwned "$1"
-		assert_not_pwned "$1" "$label: forged command is not typed"
-		tmuxp kill-session -t "$x"
-	}
-	check_race race-window       window save stays
-	check_race race-window-gone  window save closes
-	check_race race-pane         pane   save stays
-	check_race race-pane-gone    pane   save closes
-	check_race race-window-exit  window exit stays
-
-	# the hook must not mistake the first line of a name for the whole name
-	id="$(new_named plain)"
-	tmuxp send-keys -t "$id:" "echo MARK_line" Enter
-	poll_until 10 has_text "$id:" "^MARK_line"
-	save plain
-	panes="$(tmuxp list-panes -t "$id:" -F '#{pane_id}')"
-	new_named $'plain\nplain' >/dev/null
-	new_named $'plain\n' >/dev/null
-	wait_for_hooks
-	assert_eq "$(tmuxp list-panes -t "$id:" -F '#{pane_id}')" "$panes" "newline and tab: name is not cut at the newline"
-	tmuxp kill-session -t "$(newest_id)"
-	tmuxp kill-session -t "$(newest_id)"
-	tmuxp kill-session -t "$id"
-else
-	[ -n "$probe" ] && tmuxp kill-session -t "$probe"
-	echo "  skip - newline and tab: this tmux does not allow them in names"
-fi
-
 # --- restoring recreates the session, so the name reaches tmux and the pane's shell ---
 tmuxp set -g @persist-auto-restore off
 load_plugin
 check_recreate() { # id name
 	local id name
-	rm -f "$TEST_PERSIST_DIR"/*
+	rm -f "${TEST_PERSIST_DIR:?}"/*
 	id="$(new_named "$2")"; name="$(name_of "$id")"; tmuxp kill-session -t "$id"
 	save_and_kill "$2" "MARK_$1"
 	restore all
@@ -298,7 +177,7 @@ check_recreate format-job    "a#(pwned format-job)$PADDING"
 
 # without saved pane contents the session is created by a different command
 tmuxp set -g @persist-capture-pane-contents off
-rm -f "$TEST_PERSIST_DIR"/*
+rm -f "${TEST_PERSIST_DIR:?}"/*
 id="$(new_named "a#(pwned no-contents)$PADDING")"
 name="$(name_of "$id")"
 save all
@@ -312,7 +191,7 @@ assert_ne "$(id_of "$name")" "" "recreate, no-contents: session has its exact na
 new_named original >/dev/null
 check_grouped() { # id name
 	local id name
-	rm -f "$TEST_PERSIST_DIR"/*
+	rm -f "${TEST_PERSIST_DIR:?}"/*
 	id="$(tmuxp new-session -d -P -F '#{session_id}' -s "${2//\#/##}" -t original)"
 	name="$(name_of "$id")"
 	save all
@@ -327,6 +206,5 @@ check_grouped grouped-job   "b#(pwned grouped-job)$PADDING"
 check_grouped grouped-value 'c#{session_id}'
 
 teardown
-rm -f "$BIN_DIR"/*
-rmdir "$BIN_DIR"
+remove_test_folder "$BIN_DIR"
 finish

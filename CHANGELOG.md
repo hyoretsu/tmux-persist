@@ -1,10 +1,10 @@
 # Changelog
 
-### v5.1.3, 2026-12-31
+### v6.0.0, 2027-01-02
 
-- tmux 3.2 or later is now required. On an older tmux nothing is saved or restored,
-  and the save and restore keys show a message that says so. Snapshots made under
-  older tmux versions still restore.
+- Breaking change: tmux 3.2 or later is now required. On an older tmux nothing is saved
+  or restored, and the save and restore keys show a message that says so. Snapshots made
+  under older tmux versions still restore.
 - Sessions with no explicit name can now be skipped on save, opt-in, to avoid
   littering the persist dir with `8_last`-style snapshots for tmux's own
   auto-numbered throwaway sessions (`set -g @persist-save-unnamed 'off'`).

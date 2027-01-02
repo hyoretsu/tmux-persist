@@ -122,7 +122,7 @@ restore_cutoff_option="@persist-restore-cutoff"
 startup_option="@persist-startup"
 # The process number of the plugin load that set it to "1".
 startup_owner_option="@persist-startup-owner"
-# "restoring-<pid>-<epoch>-all" while a "restore.sh all" by hand is running.
+# "restoring-<pid>-all" while a "restore.sh all" by hand is running.
 restoring_all_option="@persist-restoring-all"
 # "1" once the user was told that @persist-startup-restore was turned on too late.
 startup_late_option="@persist-startup-late"

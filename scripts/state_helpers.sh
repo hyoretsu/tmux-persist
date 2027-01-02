@@ -53,6 +53,25 @@ restore_owner_alive() { # state
 	[[ "$command" == *restore.sh* ]]
 }
 
+# True while the run of "restore.sh all" that set @persist-restoring-all is working. After
+# KILL the option stays, and another process can get the number later. So one that was started
+# after the option was set does not count. The states don't use this: if the clock jumps, a
+# restore that is working would lose its session to another one. Here only the pause ends.
+# If ps can't tell, the run counts as working: a save that is skipped can be made up for, a
+# latest snapshot that was replaced by an empty session can't.
+restore_by_hand_works() { # value
+	local pid started now
+	[ -n "$1" ] && restore_owner_alive "$1" || return
+	[[ "$1" =~ ^restoring-([0-9]+)-([0-9]+)-all$ ]] || return 0
+	pid="${BASH_REMATCH[1]}"
+	started="${BASH_REMATCH[2]}"
+	now="$(date +%s)"   # before ps, which can take long
+	# [[days-]hours:]minutes:seconds
+	[[ "$(ps -o etime= -p "$pid" 2>/dev/null)" =~ ^\ *((([0-9]+)-)?([0-9]+):)?([0-9]+):([0-9]+)\ *$ ]] || return 0
+	# Both times are rounded.
+	[ $(( ((10#${BASH_REMATCH[3]:-0} * 24 + 10#${BASH_REMATCH[4]:-0}) * 60 + 10#${BASH_REMATCH[5]}) * 60 + 10#${BASH_REMATCH[6]} + 2 )) -ge $((now - started)) ]
+}
+
 # Fails if an automatic save must skip the session: a restore owns it, stopped
 # halfway, is less than a minute old, or is still due, also from a restore of all sessions.
 autosave_allowed() { # target name
@@ -70,7 +89,7 @@ autosave_allowed() { # target name
 			[ "$(tmux show-option -gqv "$startup_option" 2>/dev/null)" != "1" ] || return 1
 			# Ends with its process: once a run by hand was killed, nothing restores the session.
 			by_hand="$(tmux show-option -gqv "$restoring_all_option" 2>/dev/null)"
-			[ -z "$by_hand" ] || ! restore_owner_alive "$by_hand" || return 1
+			! restore_by_hand_works "$by_hand" || return 1
 			tmux show-hooks -g session-created 2>/dev/null | \grep -qF "restore.sh" || return 0
 			# Not with display-message: without the session, that ends the server of tmux 3.2a.
 			read -r created marks <<< "$(tmux list-windows -t "$1" -F "#{session_created} #{@persist-marks}" 2>/dev/null)"

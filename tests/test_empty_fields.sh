@@ -20,7 +20,8 @@ saved() { layout "$1" | awk -F'\t' -v place="$2" '$1 == "pane" && $3 "." $6 == p
 live() { tmuxp display-message -p -t "$1:$2" '[#{pane_title}] :#{pane_current_path} #{pane_active}' 2>/dev/null; }
 runs() { [ "$(tmuxp display-message -p -t "$1" '#{pane_current_command}')" = "$2" ]; }
 # The pane runs exactly this command line, as a child of its shell.
-runs_line() { pgrep -lf -P "$(tmuxp display-message -p -t "$1" '#{pane_pid}')" 2>/dev/null | grep -qE "^[0-9]+ $2\$"; }
+list="-lf"; [ "$(uname)" != Linux ] || list="-af"   # there "-l" only prints the name
+runs_line() { pgrep "$list" -P "$(tmuxp display-message -p -t "$1" '#{pane_pid}')" 2>/dev/null | grep -qE "^[0-9]+ $2\$"; }
 follow() { # pane file
 	tmuxp send-keys -t "$1" "tail -f $2" Enter
 	poll_until 10 runs "$1" tail || _ko "setup: tail does not run in $1"

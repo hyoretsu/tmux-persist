@@ -1,10 +1,10 @@
 # Changelog
 
-### v5.1.3, 2026-12-31
+### v6.0.0, 2027-01-02
 
-- tmux 3.2 or later is now required. On an older tmux nothing is saved or restored,
-  and the save and restore keys show a message that says so. Snapshots made under
-  older tmux versions still restore.
+- Breaking change: tmux 3.2 or later is now required. On an older tmux nothing is saved
+  or restored, and the save and restore keys show a message that says so. Snapshots made
+  under older tmux versions still restore.
 - Sessions with no explicit name can now be skipped on save, opt-in, to avoid
   littering the persist dir with `8_last`-style snapshots for tmux's own
   auto-numbered throwaway sessions (`set -g @persist-save-unnamed 'off'`).
@@ -59,8 +59,10 @@
 - A restore no longer closes a pane that is in use. Only the single pane of a new session
   is replaced, and only if nothing but a shell runs in it. See
   [what a restore replaces](docs/auto_save_and_restore.md#what-a-restore-replaces).
-- Each session is restored once, also with auto-restore on or when two restores start
-  together. Before, programs could be started twice or not at all.
+- Auto-restore restores a session only once, and two restores that start together no longer
+  both restore it. Before, programs could be started twice or not at all. Restoring a
+  session again by hand adds the window and pane numbers that are missing by then. If
+  others have moved up to a closed one's number, that can add a second copy of one of them.
 - Restored panes show their saved text also if the shell starts slowly.
 - Windows that were there before a restore keep their name, zoom and layout, and attached
   clients stay in their session.
@@ -92,7 +94,8 @@
   unchanged.
 - If a restore was interrupted, automatic saves leave that session alone, so they can't
   replace its snapshot with a half-restored one. A message says so. Saving resumes when
-  you restore the session again or save it with the save key.
+  you save the session with the save key, or when you restore it again and that completes
+  the restore.
 - Automatic saves skip a session while it is being restored and for a minute after that.
   A save with the key during a restore says that the session was not saved and why.
 - Automatic saves skip a new session that has a snapshot for its first minute if

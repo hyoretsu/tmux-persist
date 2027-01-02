@@ -10,7 +10,7 @@ for locale in en_US.UTF-8 C.UTF-8; do
 done
 
 # Every payload calls "pwned <id>" or writes to a file in BIN_DIR.
-BIN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/persist-test-bin.XXXXXX")"
+new_test_folder BIN_DIR
 PWNED_LOG="$BIN_DIR/log"
 : > "$PWNED_LOG"
 printf '#!/bin/sh\necho "$1" >> "%s"\n' "$PWNED_LOG" > "$BIN_DIR/pwned"
@@ -48,7 +48,7 @@ words()    { printf '%s\n' "$@"; }
 stop_here() { # reason
 	_ko "setup: $1"
 	teardown
-	case "$BIN_DIR" in */persist-test-bin.*) rm -r "$BIN_DIR" ;; esac
+	remove_test_folder "$BIN_DIR"
 	finish
 	exit 1
 }
@@ -581,5 +581,5 @@ assert_eq "$(live_pane_count forged)" 1 "a forged pane number is ignored"
 assert_not_contains "$(tmuxp list-sessions -F '#{session_name}')" forged- "a forged window number of a grouped session is ignored"
 
 teardown
-rm -rf "$BIN_DIR"
+remove_test_folder "$BIN_DIR"
 finish

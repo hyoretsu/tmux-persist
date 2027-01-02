@@ -144,9 +144,9 @@ To restore a specific session by name from the shell:
 
 ## What a restore replaces
 
-A restore adds the windows and panes that are missing. It goes by their numbers. When you
-close a pane, or a window with `renumber-windows` on, the ones after it move up. Restoring
-the session again then adds a second copy of the last one, not the one that you closed.
+A restore adds the windows and panes that are missing. It goes by their numbers. If others
+moved up after you closed a pane, or a window with `renumber-windows` on, restoring again
+adds a second copy of the last one. Otherwise the one that you closed comes back.
 
 It never closes or types into a pane that is in use. Only the single pane of a new session
 is replaced, and only if it shows a shell with nothing running in it. The session must be

@@ -123,10 +123,10 @@ you reload the config. Only a server that is less than a minute old restores rig
   continue it.
 
 It does not depend on `@persist-auto-restore`, which restores one session when you create
-it. You can use either or both, and each session is restored once. With `@continuum-restore`
-on as well, whichever comes second changes nothing in sessions that are complete, so you
-need only one of them. If your config or a script of yours already runs `restore.sh all`
-when tmux starts, remove that.
+it. You can use either or both, also with `@continuum-restore` on: whichever comes second
+changes nothing in sessions that are complete. Of this option and `@continuum-restore` you
+need only one. If your config or a script of yours already runs `restore.sh all` when tmux
+starts, remove that.
 
 If nothing is restored, and the key bindings are missing too, the server may have been
 started with a short `PATH` that does not include `tmux`, for example by a login service.

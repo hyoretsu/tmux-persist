@@ -110,8 +110,8 @@
 - The plugin also works from a folder with a space in its path. Before, nothing was saved
   or restored, and nothing said so.
 - The `ps` and `pgrep` save strategies save the program in the foreground, also if the
-  shell started another one in the background before. Where `ps` can't tell which one that
-  is (BusyBox), it is still the first.
+  shell started another one in the background before. BusyBox can't tell which one that
+  is: there, `ps` still saves the first, and `pgrep` saves none if there are several.
 - The `ps` save strategy only asks about the pane's own terminal. That makes saving faster
   where `ps` is slow to list everything.
 - A pane without a title, with an ended program, or with a program whose name has a newline

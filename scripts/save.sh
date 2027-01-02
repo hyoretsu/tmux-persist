@@ -208,16 +208,16 @@ capture_pane_contents() {
 	[ -s "$file" ] || rm -f "$file"   # nothing to restore
 }
 
-get_active_window_index() {
-	local session_id="$1"
-	tmux list-windows -t "$session_id:" -F "#{window_flags} #{window_index}" |
-		awk '$1 ~ /\*/ { print $2; }'
-}
-
-get_alternate_window_index() {
-	local session_id="$1"
-	tmux list-windows -t "$session_id:" -F "#{window_flags} #{window_index}" |
-		awk '$1 ~ /-/ { print $2; }'
+# Prints the alternate and the active window as ":<index><tab>:<index>". Without an answer
+# from tmux both are missing, and a layout without an active window is never saved.
+alternate_and_active_window() {
+	local session_id="$1" windows
+	windows="$(tmux list-windows -t "$session_id:" -F "#{window_flags} #{window_index}")" || windows=""
+	printf '%s\n' "$windows" | awk '
+		$1 ~ /-/ { alternate = $2 }
+		$1 ~ /\*/ { active = $2 }
+		END { print ":" alternate "\t:" active }
+	'
 }
 
 # The original of a group is its oldest session, the one with the lowest id. Ids are
@@ -237,9 +237,7 @@ dump_grouped_sessions() {
 				current_session_group="$session_group"
 			else
 				# this session "points" to the original session
-				active_window_index="$(get_active_window_index "$session_id")"
-				alternate_window_index="$(get_alternate_window_index "$session_id")"
-				echo "grouped_session${d}${session_name}${d}${original_session}${d}:${alternate_window_index}${d}:${active_window_index}"
+				echo "grouped_session${d}${session_name}${d}${original_session}${d}$(alternate_and_active_window "$session_id")"
 			fi
 		done
 	return 0

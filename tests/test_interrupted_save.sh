@@ -242,8 +242,10 @@ tmuxp kill-session -t reads
 	_ko "full disk: the notes have another place, and the rows for \"open\" test nothing"
 # For "write", every echo and printf of the save really gets a write error while the file
 # "full" exists, if it writes to a file. Opening and creating files still works.
+# Only the save itself reads this file, not the scripts that it starts. ($0 can't tell them
+# apart: in bash 3.2 it is not the script yet.)
 cat > "$BIN_DIR/env" <<ENV
-[ "\${0##*/}" = save.sh ] || return 0
+unset BASH_ENV
 full() {
 	[ -e "$BIN_DIR/full" ] || { builtin "\$@"; return; }
 	( trap '' XFSZ; ulimit -f 0; builtin "\$@" ) 2>/dev/null && return

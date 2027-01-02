@@ -5,6 +5,7 @@
 # location - never on an existing folder set by the user. (tmux-resurrect#561)
 
 source "$(dirname "$0")/helpers/test_helpers.sh"
+new_test_folder WORK
 umask 022   # inherited by the test server: a permissive, typical default
 setup
 
@@ -14,7 +15,6 @@ mode() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }
 exposed() { find "$1/" -mindepth 1 ! -type l \( -perm -040 -o -perm -004 \); }
 
 # A throwaway HOME, so the default locations are never the user's real ones.
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/persist-perms.XXXXXX")"
 mkdir "$WORK/home"
 tmuxp set-environment -g HOME "$WORK/home"
 tmuxp set-environment -gr XDG_DATA_HOME
@@ -118,5 +118,5 @@ assert_file "$WORK/legacy/old_last" "migration: snapshot created"
 assert_eq "$(exposed "$WORK/legacy")" "" "migration: files are private"
 
 teardown
-rm -rf "$WORK"
+remove_test_folder "$WORK"
 finish

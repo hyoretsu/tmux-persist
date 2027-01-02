@@ -61,7 +61,6 @@ long_commands() {
 	printf '%s\n' '#!/bin/bash' "printf '%s\n' \"\$*\" > '$WORK/args.new'" "mv '$WORK/args.new' '$WORK/args'" > "$WORK/bin/args"
 	chmod +x "$WORK/bin/args"
 	tmuxp set -g @persist-processes "prog args"
-	mkfifo "$WORK/nothing"
 	# Until bash reads its first line, the terminal keeps only the start of a long one.
 	echo "read -t 2 <> '$WORK/nothing'" > "$WORK/slow.bashrc"
 	for label in "2000 characters full of quotes" "12000 ordinary characters" "12000 characters, and the shell still starts"; do
@@ -157,6 +156,129 @@ without_line_editor() {
 	tmuxp set -g @persist-processes prog
 }
 
+# --- two entries of the user's list for one program ---
+# The bash of Debian and Ubuntu reads /etc/bash.bashrc before the file of --rcfile, and that
+# sets a prompt of its own. So the prompt is set here, at the end: it shows that bash has
+# started. What was typed before that is above it on the screen.
+write_starting_rc() {
+	printf '%s\n' "read -t 5 <> '$WORK/nothing'" "PS1=RDY" > "$WORK/starting.bashrc"
+}
+# Both commands are typed at once, so the second waits in the terminal while the first one
+# runs. The terminal keeps only its limit, also while a shell with a line editor still starts.
+# So nothing is typed there if all lines together are longer, and the message names the program.
+several_entries() {
+	local label how length arguments
+	printf '%s\n' '#!/bin/bash' "printf '%s\n' \"\$*\" >> '$WORK/entries'" > "$WORK/bin/entry"
+	chmod +x "$WORK/bin/entry"
+	write_starting_rc
+	tmuxp set -g @persist-processes '"tool->entry first *" "tool->entry second *"'
+	for how in "short" "each line under the limit" "each line under the limit, and the shell still starts" "each line over the limit"; do
+		label="two entries for one program, $how"
+		case "$how" in
+			short) length=20 ;;
+			*under*) length=$((LINE_LIMIT * 2 / 3)) ;;
+			*) length=$((LINE_LIMIT * 3 / 2)) ;;
+		esac
+		arguments="$(repeated "some text " "$length")x"
+		[[ "$how" != *starts ]] ||
+			tmuxp set -g default-command "env PS1=RDY HISTFILE= /bin/bash --noprofile --rcfile '$WORK/starting.bashrc'"
+		rm -f "$WORK/entries"
+		begin_snapshot entries
+		add_window 0 saved 1 '*'
+		add_pane 0 0 "tool $arguments" "" 1
+		end_snapshot
+		restore_run entries quiet entries
+		pane="$(live_panes entries)"
+		if [ "$how" = short ]; then
+			_both_ran() { [ "$(grep -c . "$WORK/entries" 2>/dev/null)" = 2 ]; }
+			poll_until 10 _both_ran
+			assert_eq "$(cat "$WORK/entries" 2>/dev/null)" "first $arguments"$'\n'"second $arguments" "$label: both run with all of them"
+			assert_eq "$(run_errors entries)" "" "$label: nothing is reported"
+		else
+			# If something was typed, the prompt can show a part of it, or still be to come.
+			poll_until 10 at_prompt "$pane"
+			assert_eq "$(screen "$pane" | cut -c1-60)" RDY "$label: nothing is typed"
+			assert_eq "$(cut -c1-60 "$WORK/entries" 2>/dev/null)" "" "$label: nothing is started"
+			assert_says entries "too long" "$label: the message says why"
+			assert_says entries "tool some text" "$label: the message names the program"
+			assert_says_nothing_of entries "no line editor" "$label: the message does not say that bash has no line editor"
+		fi
+		end_case "$label"
+	done
+	tmuxp set -g @persist-processes prog
+}
+
+# Only after a wait is it known that a shell has no line editor, and a startup restore has no
+# time for one wait per session. So exactly one of them asks its pane again before the next
+# session begins. Each pane is at its prompt when it is asked first. This counts calls
+# and no seconds, because a slow machine takes longer for everything.
+# The shells of the last two sessions start slowly, and need their own time.
+sessions_share_the_wait() {
+	local label="several sessions, no line editor" session arguments asked
+	[ -x /bin/dash ] || return 0
+	mkdir "$WORK/plain" "$WORK/starting" "$WORK/late"
+	cat > "$WORK/bin/shell_of_folder" <<-EOF
+		#!/bin/bash
+		export PS1=RDY HISTFILE=
+		case "\$PWD" in
+			*/starting) exec /bin/bash --noprofile --rcfile '$WORK/starting.bashrc' ;;
+			*/late) exec perl -e 'select undef, undef, undef, 4; exec "/bin/dash"' ;;
+			*) exec /bin/dash ;;
+		esac
+	EOF
+	cat > "$WORK/wait_ready" <<-EOF
+		[[ "\$*" =~ %[0-9]+ ]] || exit
+		pane="\$BASH_REMATCH"
+		case "\$("\$SI_REAL_tmux" display-message -p -t "\$pane" '#{pane_current_path}')" in */plain) ;; *) exit 0 ;; esac
+		for ((i = 0; i < 400; i++)); do
+			[[ "\$("\$SI_REAL_tmux" capture-pane -p -t "\$pane")" != *RDY* ]] || exit 0
+			/bin/sleep 0.05
+		done
+		exit 1
+	EOF
+	printf '%s\n' '#!/bin/bash' "printf '%s\n' \"\$*\" >> '$WORK/entries'" > "$WORK/bin/entry"
+	chmod +x "$WORK/bin/entry" "$WORK/bin/shell_of_folder"
+	write_starting_rc
+	rm -f "$WORK/entries"
+	tmuxp set -g default-command "$WORK/bin/shell_of_folder"
+	tmuxp set -g @persist-processes 'prog "tool->entry first *" "tool->entry second *"'
+	arguments="$(repeated "some text " $((LINE_LIMIT * 2 / 3)))"
+	for session in s1_plain s2_plain s3_plain s4_starting s5_late; do
+		begin_snapshot "$session"
+		add_window 0 saved 1 '*'
+		case "$session" in
+			*late) pane_directory="$WORK/late" add_pane 0 0 "prog $session" "" 1 ;;
+			*) pane_directory="$WORK/${session#*_}" add_pane 0 0 "tool $session $arguments$session" "" 1 ;;
+		esac
+		end_snapshot
+	done
+	si_act all before 'tmux *#{pane_tty}*#{pane_in_mode}*' "$WORK/wait_ready"
+	SI_CAP=20000 restore_run all quiet all
+	_plain_ended() { [ "$(grep -c '_plain$' "$WORK/entries" 2>/dev/null)" = 6 ]; }
+	poll_until 10 _plain_ended
+	for session in s1_plain s2_plain s3_plain; do
+		assert_eq "$(length_and_sum "$(grep " $session " "$WORK/entries")")" \
+			"$(length_and_sum "first $session $arguments$session"$'\n'"second $session $arguments$session")" "$label: both lines of $session arrive in full"
+		assert_says_nothing_of all "$session" "$label: nothing is reported about $session"
+	done
+	asked="$(si_log all | awk '/new-session/ { n++ } /#{pane_tty}.*#{pane_in_mode}/ { asked[n]++ }
+		END { for (i = 1; i <= 3; i++) { if (!asked[i]) never++; if (asked[i] > 1) again++ } print never + 0, again + 0 }')"
+	assert_eq "${asked% *}" 0 "setup: each session's pane is asked for its shell"
+	[ "${asked#* }" -eq 1 ] && _ok "$label: they share one wait" ||
+		_ko "$label: they share one wait (got ${asked#* } sessions of 3 that wait)"
+
+	label="the same, and the shell of a later session still starts"
+	pane="$(live_panes s4_starting)"
+	poll_until 10 at_prompt "$pane"
+	assert_eq "$(screen "$pane" | cut -c1-60)" RDY "$label: nothing is typed"
+	assert_says all "tool s4_starting" "$label: the message names the program"
+	label="the same, and a later session's pane is ready only after some seconds"
+	assert_started_once "$label" s5_late
+	assert_says_nothing_of all s5_late "$label: nothing is reported"
+	tmuxp set -g @persist-processes prog
+	end_case "several sessions, no line editor"
+}
+
 # --- the user's paste buffers ---
 buffers() {
 	tmuxp list-buffers -F '#{buffer_name} #{buffer_size}' | while read -r name size; do
@@ -209,7 +331,9 @@ buffers_stay() {
 }
 
 restore_setup
+mkfifo "$WORK/nothing"   # nothing is ever written to it
 assert_ps_works
-run_cases synchronized_live_window synchronized_everywhere long_commands without_line_editor buffers_stay
+run_cases synchronized_live_window synchronized_everywhere long_commands without_line_editor \
+	several_entries sessions_share_the_wait buffers_stay
 restore_teardown
 finish

@@ -253,7 +253,148 @@ turned_on_later() {
 }
 restores_of_one() { starts_of saved_one; }
 
+# The load is ended after it has set the marker, and before its restore has begun.
+ended_before_restore() {
+	local label when signal
+	for when in "right after the marker is set" "as the restore starts" "right after the marker is set, by HUP"; do
+		label="the load is ended $when"
+		case "$when" in *HUP) signal=HUP ;; *) signal=TERM ;; esac
+		new_server
+		lone_snapshot one two
+		case "$when" in
+			right*) si_hold point load after "$CLAIM" ;;
+			*) si_hold point load before 'tmux display-message -p #{pid}*' ;;
+		esac
+		start_group load "$PLUGIN_DIR/persist.tmux"
+		if held_at point; then
+			assert_eq "$(marker)" 1 "$label: the marker is set by then"
+			kill_group "$started" "$signal"
+			finish_children load
+		fi
+		finish_run load
+		assert_eq "$(marker)" "done" "$label: the marker says that it is done"
+		load again
+		assert_only_sessions "$label, loaded again"
+		assert_eq "$(marker)" "done" "$label, loaded again: the marker stays as it was"
+		new_idle one
+		assert_saves "$label" one
+		restore_run all quiet all
+		assert_started_once "$label, restore.sh all" saved_two
+		end_startup_case "$label"
+	done
+}
+
+# Only the load is ended by TERM, and its restore goes on.
+ended_without_restore() {
+	local label="the load is ended, its restore goes on" child
+	new_server
+	lone_snapshot a_first m_later
+	si_hold first load before 'tmux *new-session*'
+	start_run load "$PLUGIN_DIR/persist.tmux"
+	if held_at first; then
+		child="$(pgrep -P "$started" -f 'persist\.tmux _load')"
+		assert_eq "$(echo "$child" | grep -c '^[0-9][0-9]*$')" 1 "setup: the process that loads"
+		[ -z "$child" ] || kill -TERM $child
+		new_idle m_later
+		assert_skips "$label" m_later
+		assert_eq "$(marker)" 1 "$label: the marker stays until the restore ends"
+		si_go first
+	fi
+	finish_run load
+	finish_children load
+	assert_restored "$label" a_first m_later
+	assert_eq "$(marker)" "done" "$label: the marker says that it is done"
+	end_startup_case "$label"
+}
+
+# Only restore.sh is ended, before it can do anything about the marker itself. After KILL,
+# nobody knows how far it came, so automatic saves stay paused.
+restore_ended_alone() {
+	local label signal child
+	for signal in TERM KILL; do
+		label="only restore.sh is ended by $signal as it starts"
+		new_server
+		lone_snapshot a_first m_later
+		si_hold point load before 'tmux display-message -p #{pid}*'
+		start_run load "$PLUGIN_DIR/persist.tmux"
+		if held_at point; then
+			child="$(pgrep -P "$(pgrep -P "$started" -f 'persist\.tmux _load')" -f 'restore\.sh')"
+			assert_eq "$(echo "$child" | grep -c '^[0-9][0-9]*$')" 1 "$label: setup: the process that restores"
+			[ -z "$child" ] || kill "-$signal" $child
+			si_go point
+		fi
+		finish_run load
+		finish_children load
+		assert_only_sessions "$label"
+		new_idle m_later
+		if [ "$signal" = TERM ]; then
+			assert_eq "$(marker)" "done" "$label: the marker says that it is done"
+			assert_saves "$label" m_later
+		else
+			assert_eq "$(marker)" 1 "$label: the marker stays"
+			assert_skips "$label" m_later
+		fi
+		end_startup_case "$label"
+	done
+}
+
+# The second load is ended by TERM right after it has asked for the marker, which the first
+# one holds. That must not end the first one's claim.
+second_load_ended() {
+	local label="a second load is ended while the first one restores"
+	new_server
+	lone_snapshot a_first m_later
+	si_hold first load before 'tmux *new-session*'
+	si_hold second other after "$CLAIM"
+	start_run load "$PLUGIN_DIR/persist.tmux"
+	if held_at first; then
+		start_group other "$PLUGIN_DIR/persist.tmux"
+		if held_at second; then
+			kill_group "$started" TERM
+			finish_children other
+		fi
+		finish_run other
+		assert_eq "$(marker)" 1 "$label: the marker stays until the restore ends"
+		new_idle m_later
+		assert_skips "$label" m_later
+		si_go first
+	fi
+	finish_run load
+	assert_restored "$label" a_first m_later
+	assert_eq "$(marker)" "done" "$label: the marker says that it is done"
+	end_startup_case "$label"
+}
+
+# The first load takes longer than a minute, here for a session that is live already.
+loaded_again_meanwhile() {
+	local label="loaded again while the first load still works"
+	new_server
+	tmuxp set -g @persist-auto-restore on
+	attach_control_client _bootstrap
+	new_idle one
+	lone_snapshot one two
+	si_hold live load before 'tmux *split-window*'
+	start_run load "$PLUGIN_DIR/persist.tmux"
+	if held_at live; then
+		si_clock epoch +90
+		load late
+		assert_eq "$(run_messages late)" "" "$label: there is no message"
+		assert_started saved_two 0 "$label: the second load does not restore"
+		si_clock epoch real
+		si_go live
+	fi
+	finish_run load
+	assert_restored "$label" one two
+	assert_eq "$(marker)" "done" "$label: the marker says that it is done"
+	si_clock epoch +90
+	load later
+	assert_eq "$(run_messages load)$(run_messages later)" "" "$label: there is no message afterwards"
+	detach_all_control_clients
+	end_startup_case "$label"
+}
+
 startup_setup
-run_cases no_call_is_answered two_loads server_replaced age_limit turned_on_later
+run_cases no_call_is_answered two_loads server_replaced ended_before_restore ended_without_restore \
+	restore_ended_alone second_load_ended age_limit turned_on_later loaded_again_meanwhile
 restore_teardown
 finish

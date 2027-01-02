@@ -161,15 +161,17 @@ warn_legacy_options() {
 # Sets a marker if the condition is empty. Fails if it is not, or on another server. tmux
 # checks and sets in one step, because two loads of one server can be here at once: if the
 # first client dies, tmux reads the config again.
-set_marker_once() { # option condition
+set_marker_once() { # option condition [other option] [its value]
 	local condition="#{&&:#{==:#{pid},$SERVER_PID},#{==:$2,}}"
 	call_printed marked "$(tmux if-shell -F "$condition" \
-		"set-option -g $1 1 ; display-message -p persist-marked-$$" 2>/dev/null)"
+		"set-option -g $1 1 ;${3:+ set-option -g $3 $4 ;} display-message -p persist-marked-$$" 2>/dev/null)"
 }
 
 # With @persist-startup-restore on, restores every saved session, once per server. Only a
-# new server whose socket is called "default" does that.
-restore_at_startup() {
+# new server whose socket is called "default" does that. It is claimed early and done last:
+# until then automatic saves wait, and another load sees that this server has its restore.
+STARTUP_SERVER=""   # the server, if this load got the claim
+claim_startup_restore() {
 	local start
 	[[ "${TMUX%,*,*}" == */default ]] || return
 	[ "$(get_tmux_option "$startup_restore_option" "$default_startup_restore")" = "on" ] || return
@@ -183,8 +185,23 @@ restore_at_startup() {
 			display_message "tmux-persist: $startup_restore_option applies from the next server start."
 		return
 	fi
-	set_marker_once "$startup_option" "#{$startup_option}" || return
-	"$CURRENT_DIR/scripts/restore.sh" "_server_pid=$SERVER_PID" quiet all
+	# bash runs this only after the command that is running then, also after a restore.sh.
+	trap 'end_own_claim; exit' TERM HUP
+	set_marker_once "$startup_option" "#{$startup_option}" "$startup_owner_option" "$$" &&
+		STARTUP_SERVER="$SERVER_PID"
+}
+
+restore_at_startup() {
+	[ -n "$STARTUP_SERVER" ] || return
+	"$CURRENT_DIR/scripts/restore.sh" "_server_pid=$STARTUP_SERVER" quiet all
+	# It has done this itself, unless it ended very early. After KILL the saves stay paused.
+	[ $? -eq 137 ] || end_own_claim
+}
+
+# Only tmux knows whether this load got the claim: a signal can come before the answer.
+# Another load can hold it, and its restore can still be running.
+end_own_claim() {
+	tmux if-shell -F "#{==:#{$startup_option} #{$startup_owner_option},1 $$}" "set-option -g $startup_option done" 2>/dev/null
 }
 
 main() {
@@ -193,6 +210,7 @@ main() {
 	set_save_bindings
 	set_restore_bindings
 	"$CURRENT_DIR/scripts/check_tmux_version.sh" "$SUPPORTED_VERSION" || return 0
+	claim_startup_restore
 	set_default_strategies
 	set_script_path_options
 	set_save_on_exit_hooks

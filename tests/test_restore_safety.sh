@@ -144,6 +144,7 @@ hooks_that_exit() {
 	assert_contains "$(state_of one) $(state_of two)" "done-" "$label: the states are done"
 	assert_eq "$(state_of one)$(state_of two)" "$(echo "$(state_of one)$(state_of two)" | sed 's/restoring[^ ]*//g')" "$label: no state stays restoring"
 	assert_eq "$(sort "$WORK/hook-calls" | uniq -c | tr -s ' \n' ' ')" " 2 post-restore-all 2 pre-restore-all 2 pre-restore-pane-processes " "$label: each runs for each session"
+	assert_eq "$(ls -A "$DIR" | grep -F .restore.)" "" "$label: no work folder is left"
 	assert_eq "$RUN_STATUS" 0 "$label: exit code"
 	for hook in pre-restore-all pre-restore-pane-processes post-restore-all; do tmuxp set -g "@persist-hook-$hook" ""; done
 	rm -f "$WORK/hook-calls"

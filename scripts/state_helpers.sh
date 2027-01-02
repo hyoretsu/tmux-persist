@@ -54,9 +54,9 @@ restore_owner_alive() { # state
 }
 
 # Fails if an automatic save must skip the session: a restore owns it, stopped
-# halfway, is less than a minute old, or is still due, also from a startup restore.
+# halfway, is less than a minute old, or is still due, also from a restore of all sessions.
 autosave_allowed() { # target name
-	local state age created marks
+	local state age created marks by_hand
 	state="$(session_state "$1")" || return 1
 	case "$state" in
 		unfinished|restoring-*)
@@ -68,6 +68,9 @@ autosave_allowed() { # target name
 		"")
 			[ -e "$(last_session_file "$2")" ] || return 0
 			[ "$(tmux show-option -gqv "$startup_option" 2>/dev/null)" != "1" ] || return 1
+			# Ends with its process: once a run by hand was killed, nothing restores the session.
+			by_hand="$(tmux show-option -gqv "$restoring_all_option" 2>/dev/null)"
+			[ -z "$by_hand" ] || ! restore_owner_alive "$by_hand" || return 1
 			tmux show-hooks -g session-created 2>/dev/null | \grep -qF "restore.sh" || return 0
 			# Not with display-message: without the session, that ends the server of tmux 3.2a.
 			read -r created marks <<< "$(tmux list-windows -t "$1" -F "#{session_created} #{@persist-marks}" 2>/dev/null)"

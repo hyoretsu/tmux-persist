@@ -253,6 +253,110 @@ save_by() { # "save.sh quiet all"|hook, new session
 	assert_ne "$(last_of "$2")" "" "during the restore, $1: a session without a snapshot is saved"
 }
 
+# The same for "restore.sh all" by hand, without a startup restore. Auto-restore is off.
+by_hand_meanwhile() {
+	local label="restore.sh all by hand" last key_last
+	new_server off
+	lone_snapshot a_first by_key
+	two_window_snapshot m_later
+	last="$(last_of m_later)"
+	si_hold first all before 'tmux *new-session*'
+	start_restore_run all quiet all
+	if held_at first; then
+		new_idle m_later by_key unsaved
+		next_second
+		run save "$SAVE" quiet all
+		assert_ne "$(last_of unsaved)" "" "$label: a session without a snapshot is saved meanwhile"
+		assert_eq "$(last_of m_later)" "$last" "$label: the snapshot of a later session stays"
+		tmuxp new-window -d -t "$(id_of by_key):"
+		key_last="$(last_of by_key)"
+		next_second
+		run key "$SAVE" by_key
+		assert_ne "$(last_of by_key)" "$key_last" "$label: a save by hand is stored meanwhile"
+		si_go first
+	fi
+	finish_run all
+	assert_started_once "$label" saved_a_first m_later_0 m_later_1
+	assert_eq "$(listing m_later)" "0.0 first 11|1.0 second 01|" "$label: the windows of the later session come back"
+	end_by_hand "$label"
+}
+# What a restore by hand leaves behind must not pause the saves of sessions opened later,
+# nor count as the startup restore of this server.
+end_by_hand() { # label
+	lone_snapshot opened_later
+	new_idle opened_later
+	assert_saves "$1, afterwards" opened_later
+	assert_eq "$(marker)" "" "$1, afterwards: $MARKER is not set"
+	end_startup_case "$1"
+}
+# Nothing will restore the other sessions then, as if it had not been started.
+by_hand_ended() {
+	local label signal
+	for signal in INT TERM KILL; do
+		label="restore.sh all by hand, ended by $signal"
+		new_server off
+		lone_snapshot a_first
+		si_hold first all before 'tmux *new-session*'
+		start_group all "$RESTORE" quiet all
+		if held_at first; then
+			kill_group "$started" "$signal"
+			finish_children all
+		fi
+		finish_run all
+		assert_only_sessions "$label"
+		end_by_hand "$label"
+	done
+}
+
+# Here ps names the run, however long it works. Where ps is blocked, the other rows only see
+# that it can't be told. The pause ends with the process.
+by_hand_named_by_ps() {
+	local label="restore.sh all by hand, named by ps" run_pid
+	new_server off
+	lone_snapshot a_first m_later
+	si_hold first all before 'tmux *new-session*'
+	start_group all "$RESTORE" quiet all
+	run_pid="$started"
+	if held_at first; then
+		echo "$run_pid bash $RESTORE quiet all" > "$WORK/processes"
+		si_ps terminal "$WORK/processes"
+		new_idle m_later
+		assert_skips "$label, while it works" m_later
+		si_clock epoch +93784   # a day, 2 hours, 3 minutes and 4 seconds
+		assert_skips "$label, after more than a day of work" m_later
+		kill_group "$run_pid"
+		finish_children all
+	fi
+	finish_run all
+	assert_saves "$label, killed" m_later
+	end_startup_case "$label"
+}
+
+# Two runs by hand. The first one does not know m_later, and ends first.
+by_hand_twice() {
+	local label="restore.sh all by hand, twice"
+	new_server off
+	lone_snapshot a_first
+	si_hold first one before 'tmux *new-session*'
+	start_restore_run one quiet all
+	if held_at first; then
+		lone_snapshot m_later
+		si_hold second two before 'tmux *new-session*'
+		start_restore_run two quiet all
+		if held_at second; then
+			si_go first
+			finish_run one
+			new_idle m_later
+			assert_skips "$label, the first one has ended" m_later
+			si_go second
+		fi
+		finish_run two
+	fi
+	finish_run one
+	assert_started_once "$label" saved_a_first saved_m_later
+	end_by_hand "$label"
+}
+
 # With KILL, nothing can say that the restore has ended.
 killed_and_saved() {
 	local label="after a killed restore" first
@@ -383,6 +487,7 @@ _is_finished() { [[ "$(state_of "$1")" == done-* ]]; }
 
 startup_setup
 run_cases option_values which_servers nothing_saved names_and_damage live_sessions \
-	killed saved_meanwhile killed_and_saved other_restores option_off
+	killed saved_meanwhile by_hand_meanwhile by_hand_ended by_hand_named_by_ps by_hand_twice \
+	killed_and_saved other_restores option_off
 restore_teardown
 finish

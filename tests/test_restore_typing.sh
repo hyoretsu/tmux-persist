@@ -209,8 +209,8 @@ several_entries() {
 }
 
 # Only after a wait is it known that a shell has no line editor, and a startup restore has no
-# time for one wait per session. So no more than one of them may ask its pane again before the
-# next session begins. Each pane is at its prompt when it is asked first. This counts calls
+# time for one wait per session. So exactly one of them asks its pane again before the next
+# session begins. Each pane is at its prompt when it is asked first. This counts calls
 # and no seconds, because a slow machine takes longer for everything.
 # The shells of the last two sessions start slowly, and need their own time.
 sessions_share_the_wait() {
@@ -264,7 +264,7 @@ sessions_share_the_wait() {
 	asked="$(si_log all | awk '/new-session/ { n++ } /#{pane_tty}.*#{pane_in_mode}/ { asked[n]++ }
 		END { for (i = 1; i <= 3; i++) { if (!asked[i]) never++; if (asked[i] > 1) again++ } print never + 0, again + 0 }')"
 	assert_eq "${asked% *}" 0 "setup: each session's pane is asked for its shell"
-	[ "${asked#* }" -le 1 ] && _ok "$label: they share one wait" ||
+	[ "${asked#* }" -eq 1 ] && _ok "$label: they share one wait" ||
 		_ko "$label: they share one wait (got ${asked#* } sessions of 3 that wait)"
 
 	label="the same, and the shell of a later session still starts"

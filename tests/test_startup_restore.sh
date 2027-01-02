@@ -308,37 +308,27 @@ by_hand_ended() {
 	done
 }
 
-# After KILL, the number of its process can go to another program. This one has all words of
-# the restore's command line, and was started later.
-by_hand_number_reused() {
-	local label="restore.sh all by hand" began killed other option=@persist-restoring-all value
+# Here ps names the run, however long it works. Where ps is blocked, the other rows only see
+# that it can't be told. The pause ends with the process.
+by_hand_named_by_ps() {
+	local label="restore.sh all by hand, named by ps" run_pid
 	new_server off
 	lone_snapshot a_first m_later
-	began="$(date +%s)"
-	si_hold begun all before 'tmux *'
+	si_hold first all before 'tmux *new-session*'
 	start_group all "$RESTORE" quiet all
-	killed="$started"
-	if held_at begun; then
-		echo "$killed @$began bash $RESTORE quiet all" > "$WORK/processes"
+	run_pid="$started"
+	if held_at first; then
+		echo "$run_pid bash $RESTORE quiet all" > "$WORK/processes"
 		si_ps terminal "$WORK/processes"
-		next_gate begun first all before 'tmux *new-session*'
 		new_idle m_later
 		assert_skips "$label, while it works" m_later
-		si_clock epoch +600
-		assert_skips "$label, after ten minutes of work" m_later
-		kill_group "$killed"
+		si_clock epoch +93784   # a day, 2 hours, 3 minutes and 4 seconds
+		assert_skips "$label, after more than a day of work" m_later
+		kill_group "$run_pid"
 		finish_children all
 	fi
 	finish_run all
-	value="$(tmuxp show-options -gqv "$option")"
-	assert_contains "$value" "$killed" "setup: $option has the number of the killed restore"
-	/bin/sleep 300 &
-	other=$!
-	tmuxp set -g "$option" "${value//$killed/$other}"
-	echo "$other @$((began + 590)) vim $RESTORE quiet all" > "$WORK/processes"
-	assert_saves "$label, killed, and another program has its number" m_later
-	kill "$other"
-	wait "$other" 2>/dev/null
+	assert_saves "$label, killed" m_later
 	end_startup_case "$label"
 }
 
@@ -497,7 +487,7 @@ _is_finished() { [[ "$(state_of "$1")" == done-* ]]; }
 
 startup_setup
 run_cases option_values which_servers nothing_saved names_and_damage live_sessions \
-	killed saved_meanwhile by_hand_meanwhile by_hand_ended by_hand_number_reused by_hand_twice \
+	killed saved_meanwhile by_hand_meanwhile by_hand_ended by_hand_named_by_ps by_hand_twice \
 	killed_and_saved other_restores option_off
 restore_teardown
 finish

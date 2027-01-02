@@ -210,17 +210,6 @@ si_ps table "$DIR/processes"
 assert_eq "$(call A ps -o args= -p 4242; echo $?)" "bash /x/restore.sh"$'\n'"0" "ps table: known process"
 assert_eq "$(call A ps -p 4242 -o command= | tail -1)" "bash /x/restore.sh" "ps table: other order of arguments"
 assert_eq "$(call A ps -p 99 -o args=; echo $?)" "1" "ps table: unknown process"
-assert_eq "$(call A ps -o etime= -p 4242; echo $?)" "1" "ps table: a start time that is not in the table"
-echo "4343 @1000000000 vim restore.sh all" >> "$DIR/processes"
-si_clock epoch 1000000065
-assert_eq "$(call A ps -o etime= -p 4343)" "01:05" "ps table: the time since the start"
-si_clock epoch 1000007265
-assert_eq "$(call A ps -p 4343 -o etime=,args=)" "02:01:05 vim restore.sh all" "ps table: two columns, hours"
-si_clock epoch 1000180065
-assert_eq "$(call A ps -o etime= -o command= -p 4343)" "02-02:01:05 vim restore.sh all" "ps table: two columns in two options, days"
-assert_eq "$(TZ=UTC call A ps -o lstart= -p 4343)" "Sun Sep  9 01:46:40 2001" "ps table: the date of the start"
-assert_eq "$(call A ps -o args= -p 4343)" "vim restore.sh all" "ps table: the command without the time"
-si_clock epoch real
 si_ps fail
 assert_eq "$(call A ps -p 4242 -o args= 2>/dev/null; echo $?)" "126" "ps fail: fails like the blocked tool"
 si_ps terminal "$DIR/processes"

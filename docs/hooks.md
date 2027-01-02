@@ -36,6 +36,13 @@ Currently the following hooks are supported:
   session when restoring `all`, not once total). It runs for the same sessions as
   `@persist-hook-pre-restore-all`.
 
+### tmux's own hooks
+
+A tmux hook that runs when something is read, such as `after-show-options`,
+`after-display-message` or `after-list-panes`, must not print anything with
+`display-message -p` or `run-shell`. The plugin would take that text for the answer from
+tmux, and could then restore nothing or save to another folder.
+
 ### Examples
 
 Here is an example how to save and restore window geometry for most terminals in X11.

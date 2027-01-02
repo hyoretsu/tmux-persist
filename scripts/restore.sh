@@ -645,7 +645,7 @@ shows_idle_shell() { # pane deadline
 # those whose pane shows no waiting shell, TOO_LONG to those that its shell can't read, REFUSED to those that can't be typed safely, and
 # IDLE to those of other panes that only show a shell.
 restore_programs() {
-	local _ window index dir command pane i deadline=$((SECONDS + 10))
+	local _ window index dir command pane i last_try="" deadline=$((SECONDS + 10))
 	local -a commands=() long=() windows=() indexes=() dirs=()
 	restore_pane_processes_enabled || return
 	while IFS="$f" read -r _ window index _ _ _ dir command; do
@@ -654,17 +654,19 @@ restore_programs() {
 	done < <(layout_lines pane)
 	# A shell can start slowly. The others don't wait for it.
 	while [ "${#commands[@]}" -gt 0 ]; do
+		[ "$SECONDS" -lt "$deadline" ] || last_try="true"
 		for i in "${!commands[@]}"; do
 			owns_session || return
-			restore_pane_process "${commands[$i]}" "$RESTORE_SESSION" "${windows[$i]}" "${indexes[$i]}" "${dirs[$i]}" 2>/dev/null
+			restore_pane_process "${commands[$i]}" "$RESTORE_SESSION" "${windows[$i]}" "${indexes[$i]}" "${dirs[$i]}" "$last_try" 2>/dev/null
 			case $? in
 				1) long[$i]=""; continue ;;
 				4) long[$i]="true"; continue ;;
 				2) REFUSED+="${REFUSED:+, }${commands[$i]}" ;;
+				5) TOO_LONG+="${TOO_LONG:+, }${commands[$i]}" ;;
 			esac
 			unset "commands[$i]"
 		done
-		[ "${#commands[@]}" -gt 0 ] && [ "$SECONDS" -lt "$deadline" ] || break
+		[ "${#commands[@]}" -gt 0 ] && [ -z "$last_try" ] || break
 		sleep 0.1
 	done
 	for i in "${!commands[@]}"; do
@@ -919,7 +921,7 @@ finish_session() {
 		[ -z "$NOT_TYPED" ] ||
 			report "'$name': not started, because no shell was seen waiting in the pane: $NOT_TYPED"
 		[ -z "$TOO_LONG" ] ||
-			report "'$name': not started, because it is too long for the shell in the pane, which has no line editor: $TOO_LONG"
+			report "'$name': not started, because it is too long to be typed into the shell in the pane: $TOO_LONG"
 		[ -z "$REFUSED" ] || report "'$name': not started, because it can't be typed safely: $REFUSED"
 	fi
 	remove_work_folder
@@ -960,6 +962,11 @@ end_startup_restore() {
 	tmux if-shell -F "$condition" "set-option -g $startup_option done" 2>/dev/null
 }
 
+# The same after a run by hand, unless another one has started since.
+end_restore_by_hand() {
+	on_server if-shell -F "#{==:#{$restoring_all_option},restoring-$$-all}" "set-option -gu $restoring_all_option" 2>/dev/null
+}
+
 # Older versions set this hook to restore the focus once a client attached.
 remove_deferred_focus_hook() {
 	local hook _
@@ -979,8 +986,13 @@ main() {
 	if [ "$RESTORE_ALL" = "true" ]; then
 		done_message="Tmux restore complete (all sessions)!"
 		none_message="No saved tmux-persist sessions found!"
-		# Not for a run by hand: if that is interrupted, the startup restore may go on.
-		[ "$RESTORE_STARTUP" != "true" ] || trap end_startup_restore EXIT
+		if [ "$RESTORE_STARTUP" = "true" ]; then
+			trap end_startup_restore EXIT
+		else
+			# Not @persist-startup: if this is interrupted, the startup restore may go on.
+			trap end_restore_by_hand EXIT
+			on_server set-option -g "$restoring_all_option" "restoring-$$-all" 2>/dev/null
+		fi
 		restore_all_sessions
 		end_startup_restore
 	else

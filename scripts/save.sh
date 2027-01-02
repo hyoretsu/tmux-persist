@@ -408,7 +408,7 @@ state_still_allows_save() {
 # Says that automatic saving is paused because a restore was killed. Once a client has
 # seen it, the state keeps it from being said again.
 report_interrupted_restore() {
-	local message="tmux-persist: the restore of '$session' was interrupted. Automatic saving of it is paused until you restore it again or save it with the save key."
+	local message="tmux-persist: restore of '$session' interrupted. Autosave paused until fully restored or saved by key."
 	if display_message "$message"; then
 		session_state_set "$SAVE_TARGET" "$state" "unfinished"
 	else

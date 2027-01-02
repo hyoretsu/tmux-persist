@@ -112,6 +112,8 @@
 - The `ps` and `pgrep` save strategies save the program in the foreground, also if the
   shell started another one in the background before. Where `ps` can't tell which one that
   is (BusyBox), it is still the first.
+- The `ps` save strategy only asks about the pane's own terminal. That makes saving faster
+  where `ps` is slow to list everything.
 - A pane without a title, with an ended program, or with a program whose name has a newline
   or a tab is saved with its own values. Before, they could be mixed up, and the command
   of an unrelated process could be saved for the pane.

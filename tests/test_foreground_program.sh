@@ -68,8 +68,11 @@ for (`$tmux list-panes -a -F '#{pane_pid} #{pane_tty}'`) {
 	push @parents, $pid;
 }
 while (defined(my $parent = shift @parents)) {
-	for (`$pgrep $list -P $parent`) {
-		my ($pid, $args) = /^(\d+) (.*)/ or next;
+	# The delimiter only goes between processes, so a newline in an argument can be told.
+	for (split /\|ps\|/, `$pgrep $list -d '|ps|' -P $parent`) {
+		my ($pid, $args) = /^(\d+) (.*?)\n?\z/s or next;
+		# As the real ones print what would end the line.
+		$args =~ s/([\n\t])/$^O eq 'linux' ? '?' : sprintf '\\%03o', ord $1/ge;
 		$process{$pid} = { pid => $pid, ppid => $parent, args => $args, tty => $process{$parent}{tty} };
 		push @parents, $pid;
 	}
@@ -132,6 +135,17 @@ in_foreground() { # session command-line name
 	pgrep -P "$pid" -f "$FILE" | head -1 > "$BIN_DIR/foreground"
 	[ -s "$BIN_DIR/foreground" ] || _ko "setup: no process of $3"
 }
+# A second shell, with its own jobs, and a program in the foreground of that.
+SECOND_SHELL="/bin/bash --norc --noprofile"
+second_shell() { # session
+	type_line "$1" "$SECOND_SHELL"
+	poll_until 10 has_process "$1" "$SECOND_SHELL" || _ko "setup: no second shell in $1"
+	poll_until 10 ready "$1" || _ko "setup: no prompt of the second shell in $1"
+	type_line "$1" "tail -f $FILE"
+	poll_until 10 runs "$1" tail || _ko "setup: no program in the second shell of $1"
+	pgrep -P "$(pgrep -P "$(tmuxp display-message -p -t "$1" '#{pane_pid}')" -f "^$SECOND_SHELL\$")" -f "$FILE" > "$BIN_DIR/foreground"
+	[ -s "$BIN_DIR/foreground" ] || _ko "setup: no process of the program in the second shell"
+}
 assert_saves() { # session command label
 	save "$1"
 	assert_eq "$(layout "$1" | awk -F'\t' '$1 == "pane" { print $11 }')" ":$2" "$3"
@@ -186,6 +200,29 @@ for strategy in ps pgrep; do
 	in_background one
 	in_foreground one "/bin/bash $BIN_DIR/script $FILE" bash
 	assert_saves one "/bin/bash $BIN_DIR/script $FILE" "$strategy: a script after a background job is saved, not what it runs"
+
+	new_pane one
+	second_shell one
+	assert_saves one "$SECOND_SHELL" "$strategy: a second shell is saved, not what runs in it"
+	new_pane one
+	in_background one
+	second_shell one
+	assert_saves one "$SECOND_SHELL" "$strategy: a second shell after a background job is saved, not what runs in it"
+
+	# As without a background job: pgrep prints the newline, and such a command is left out.
+	# ps prints another text for it, in the same line. Neither is cut short, and the job
+	# does not take its place.
+	new_pane one
+	in_background one
+	in_foreground one "tail -f $FILE \$'x\\ny' 2>/dev/null" tail
+	save one
+	label="$strategy: a command with a newline after a background job"
+	assert_eq "$(layout one | \grep -c '^pane')" 1 "$label: the pane is saved"
+	saved="$(layout one | awk -F'\t' '$1 == "pane" { print $11 }')"
+	case "$strategy $saved" in
+		"$strategy :"|"ps :tail -f $FILE x\\012y"|"ps :tail -f $FILE x?y") _ok "$label: it is left out, or whole as ps prints it" ;;
+		*) _ko "$label: it is left out, or whole as ps prints it (got '$saved')" ;;
+	esac
 
 	# Nothing but the shell is in the foreground, and it must not hide the program.
 	new_pane one

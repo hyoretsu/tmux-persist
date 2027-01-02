@@ -18,10 +18,12 @@ exec "$@"
 STUB
 
 # For a disk that is full only for a moment: while the file "full" exists, each echo and
-# printf of a script gets a real write error if it writes to a file.
+# printf of a script gets a real write error if it writes to a file. So does each that
+# writes the text in the file "line".
 cat > "$BIN_DIR/env" <<ENV
 full() {
-	[ -e "$BIN_DIR/full" ] || { builtin "\$@"; return; }
+	[ -e "$BIN_DIR/full" ] || { [ -s "$BIN_DIR/line" ] && [[ "\$*" == *"\$(<"$BIN_DIR/line")"* ]]; } ||
+		{ builtin "\$@"; return; }
 	( trap '' XFSZ; ulimit -f 0; builtin "\$@" ) 2>/dev/null && return
 	: > "$BIN_DIR/hit"
 	return 1
@@ -182,6 +184,21 @@ run_save free quiet panes
 assert_file "$BIN_DIR/hit" "full at the second pane, once: a write failed as planned"
 assert_eq "$(saved_shape panes)" "0:4:yes panes 0.0 0.1 0.2" "full at the second pane, once: saved completely"
 assert_eq "$said" "" "full at the second pane, once: the save says nothing"
+
+# --- the same for the first of two windows: the write of the last one works ---
+tmuxp new-window -d -t panes:1 -n last
+run_save free quiet panes
+assert_eq "$(saved_shape panes)$said" "0:4:yes 1:4:yes panes 0.0 0.1 0.2 1.0" "two windows: saved completely before"
+before="$(state)"
+tmuxp rename-window -t panes:0 first
+rm -f "$BIN_DIR/hit"
+printf 'window\tpanes\t0\t' > "$BIN_DIR/line"
+run_save free quiet panes
+rm -f "$BIN_DIR/line"
+assert_file "$BIN_DIR/hit" "full at the first window, in every attempt: a write failed as planned"
+assert_not_saved "$before" panes "full at the first window, in every attempt"
+run_save free quiet panes
+assert_eq "$(saved_shape panes)" "0:5:yes 1:4:yes panes 0.0 0.1 0.2 1.0" "full at the first window: with space again, the next save is complete"
 
 detach_all_control_clients
 teardown

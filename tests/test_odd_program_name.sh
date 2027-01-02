@@ -22,12 +22,13 @@ waits() { [ "$(tmuxp display-message -p -t "$1" '#{history_size}')" = 1 ] && ! r
 # As a client that waits for an event of the test server it does nothing. It takes the place
 # of the pane's shell, after a text that leaves one line in the history.
 check_name() { # label file-name
-	local label="a program with $1 in its name" id pid
+	local label="a program with $1 in its name" id pid name
 	cp "$TEST_TMUX" "$BIN_DIR/$2"
 	tmuxp new-session -d -s odd -n first -x 80 -y 24 -c "$BIN_DIR" -e "ODD=$BIN_DIR/$2" -e "SOCKET=$socket" \
 		'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23; do echo; done; echo ODD_TEXT; exec "$ODD" -S "$SOCKET" wait-for persist-test-never'
 	poll_until 10 waits odd:0.0 || _ko "setup: the program does not run, $(tmuxp display-message -p -t odd:0.0 '#{pane_current_command} #{history_size}')"
 	pid="$(tmuxp display-message -p -t odd:0.0 '#{pane_pid}')"
+	name="$(tmuxp display-message -p -t odd:0.0 '#{pane_current_command}')"
 	tmuxp new-window -d -t odd:1 -n second
 	tmuxp send-keys -t odd:1 "tail -f $file" Enter
 	poll_until 10 runs odd:1 tail || _ko "setup: tail does not run"
@@ -38,6 +39,7 @@ check_name() { # label file-name
 		"$label: the snapshot has the lines of its panes and windows, and no others"
 	assert_eq "$(layout odd | awk -F'\t' '$1 == "pane" && $3 == 0 { print $8, $9 }')" ":$(cd "$BIN_DIR" && pwd -P) 1" "$label: its folder is saved"
 	assert_eq "$(layout odd | awk -F'\t' -v pid="$pid" '$1 == "pane" && $3 == 0 && $10 == pid { print "the number of its process" }')" "" "$label: no other value is saved as its name"
+	[[ "$2" == *[$'\n\t']* ]] || assert_eq "$(layout odd | awk -F'\t' '$1 == "pane" && $3 == 0 { print $10 }')" "$name" "$label: its name is saved"
 	assert_eq "$(layout odd | awk -F'\t' '$1 == "pane" && $3 == 0 { print $11 }')" ":" "$label: no command of another process is saved for it"
 	assert_eq "$(layout odd | awk -F'\t' '$1 == "pane" && $3 == 1 { print $11 }')" ":tail -f $file" "$label: the program of another pane is saved"
 

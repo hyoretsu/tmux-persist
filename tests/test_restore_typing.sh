@@ -61,7 +61,6 @@ long_commands() {
 	printf '%s\n' '#!/bin/bash' "printf '%s\n' \"\$*\" > '$WORK/args.new'" "mv '$WORK/args.new' '$WORK/args'" > "$WORK/bin/args"
 	chmod +x "$WORK/bin/args"
 	tmuxp set -g @persist-processes "prog args"
-	mkfifo "$WORK/nothing"
 	# Until bash reads its first line, the terminal keeps only the start of a long one.
 	echo "read -t 2 <> '$WORK/nothing'" > "$WORK/slow.bashrc"
 	for label in "2000 characters full of quotes" "12000 ordinary characters" "12000 characters, and the shell still starts"; do
@@ -159,44 +158,44 @@ without_line_editor() {
 
 # --- two entries of the user's list for one program ---
 # Both commands are typed at once, so the second waits in the terminal while the first one
-# runs. The terminal keeps only the start of a line that is too long for it, as above.
+# runs. The terminal keeps only its limit, also while a shell with a line editor still starts.
+# So nothing is typed there if all lines together are longer, and the message names the program.
 several_entries() {
-	local label how length arguments got
-	cat > "$WORK/bin/entry" <<-EOF
-		#!/bin/bash
-		if [ "\$1" = first ]; then
-			for ((i = 0; i < 600; i++)); do [ -e '$WORK/open' ] && break; sleep 0.05; done
-		fi
-		printf '%s\n' "\$*" >> '$WORK/entries'
-	EOF
+	local label how length arguments
+	printf '%s\n' '#!/bin/bash' "printf '%s\n' \"\$*\" >> '$WORK/entries'" > "$WORK/bin/entry"
 	chmod +x "$WORK/bin/entry"
+	echo "read -t 5 <> '$WORK/nothing'" > "$WORK/starting.bashrc"
 	tmuxp set -g @persist-processes '"tool->entry first *" "tool->entry second *"'
-	for how in short long; do
-		label="two entries for one program, $how arguments"
-		length=20
-		[ "$how" = short ] || length=$((LINE_LIMIT * 3 / 2))
+	for how in "short" "each line under the limit" "each line under the limit, and the shell still starts" "each line over the limit"; do
+		label="two entries for one program, $how"
+		case "$how" in
+			short) length=20 ;;
+			*under*) length=$((LINE_LIMIT * 2 / 3)) ;;
+			*) length=$((LINE_LIMIT * 3 / 2)) ;;
+		esac
 		arguments="$(repeated "some text " "$length")x"
-		rm -f "$WORK/open" "$WORK/entries"
+		[[ "$how" != *starts ]] ||
+			tmuxp set -g default-command "env PS1=RDY HISTFILE= /bin/bash --noprofile --rcfile '$WORK/starting.bashrc'"
+		rm -f "$WORK/entries"
 		begin_snapshot entries
 		add_window 0 saved 1 '*'
 		add_pane 0 0 "tool $arguments" "" 1
 		end_snapshot
 		restore_run entries quiet entries
 		pane="$(live_panes entries)"
-		_second_is_there() { screen "$pane" | grep -q "entry second"; }
-		poll_until 5 _second_is_there
-		: > "$WORK/open"
-		_entries_ended() { [ "$(grep -c '^second' "$WORK/entries" 2>/dev/null)" = 1 ] || [ -n "$(run_errors entries)" ]; }
-		poll_until 5 _entries_ended
-		got="$(cat "$WORK/entries" 2>/dev/null)"
 		if [ "$how" = short ]; then
-			assert_eq "$got" "first $arguments"$'\n'"second $arguments" "$label: both run with all of them"
+			_both_ran() { [ "$(grep -c . "$WORK/entries" 2>/dev/null)" = 2 ]; }
+			poll_until 10 _both_ran
+			assert_eq "$(cat "$WORK/entries" 2>/dev/null)" "first $arguments"$'\n'"second $arguments" "$label: both run with all of them"
 			assert_eq "$(run_errors entries)" "" "$label: nothing is reported"
 		else
-			assert_eq "$(grep -vxF -e "first $arguments" -e "second $arguments" <<< "$got" | cut -c1-60)" "" "$label: none runs with a part of them"
-			[ "$(grep -c . <<< "$got")" = 2 ] || assert_says entries "tool some text" "$label: if not both run, the message names the program"
-			poll_until 5 at_prompt "$pane" && _ok "$label: no part of a command waits at the prompt" ||
-				_ko "$label: no part of a command waits at the prompt (got '$(screen "$pane" | tail -1 | cut -c1-60)')"
+			# If something was typed, the prompt can show a part of it, or still be to come.
+			poll_until 10 at_prompt "$pane"
+			assert_eq "$(screen "$pane" | cut -c1-60)" RDY "$label: nothing is typed"
+			assert_eq "$(cut -c1-60 "$WORK/entries" 2>/dev/null)" "" "$label: nothing is started"
+			assert_says entries "too long" "$label: the message says why"
+			assert_says entries "tool some text" "$label: the message names the program"
+			assert_says_nothing_of entries "no line editor" "$label: the message does not say that bash has no line editor"
 		fi
 		end_case "$label"
 	done
@@ -255,6 +254,7 @@ buffers_stay() {
 }
 
 restore_setup
+mkfifo "$WORK/nothing"   # nothing is ever written to it
 assert_ps_works
 run_cases synchronized_live_window synchronized_everywhere long_commands without_line_editor \
 	several_entries buffers_stay

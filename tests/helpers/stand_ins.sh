@@ -166,6 +166,8 @@ find_gate() { # when
 
 hold() {
 	local start=$SECONDS
+	# Without a trap, bash ignores an INT that comes just as "sleep" ends.
+	trap 'trap - INT; kill -INT $$' INT
 	printf '%s\n' "$line" > "$gate/reached.new"
 	/bin/mv "$gate/reached.new" "$gate/reached"
 	while [ -d "$gate" ] && [ ! -e "$gate/go" ]; do
@@ -175,6 +177,7 @@ hold() {
 			break
 		fi
 	done
+	trap - INT
 }
 
 run_action() {

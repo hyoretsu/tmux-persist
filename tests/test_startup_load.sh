@@ -306,6 +306,33 @@ ended_without_restore() {
 	end_startup_case "$label"
 }
 
+# The second load is ended by TERM right after it has asked for the marker, which the first
+# one holds. That must not end the first one's claim.
+second_load_ended() {
+	local label="a second load is ended while the first one restores"
+	new_server
+	lone_snapshot a_first m_later
+	si_hold first load before 'tmux *new-session*'
+	si_hold second other after "$CLAIM"
+	start_run load "$PLUGIN_DIR/persist.tmux"
+	if held_at first; then
+		start_group other "$PLUGIN_DIR/persist.tmux"
+		if held_at second; then
+			kill_group "$started" TERM
+			finish_children other
+		fi
+		finish_run other
+		assert_eq "$(marker)" 1 "$label: the marker stays until the restore ends"
+		new_idle m_later
+		assert_skips "$label" m_later
+		si_go first
+	fi
+	finish_run load
+	assert_restored "$label" a_first m_later
+	assert_eq "$(marker)" "done" "$label: the marker says that it is done"
+	end_startup_case "$label"
+}
+
 # The first load takes longer than a minute, here for a session that is live already.
 loaded_again_meanwhile() {
 	local label="loaded again while the first load still works"
@@ -336,6 +363,6 @@ loaded_again_meanwhile() {
 
 startup_setup
 run_cases no_call_is_answered two_loads server_replaced ended_before_restore ended_without_restore \
-	age_limit turned_on_later loaded_again_meanwhile
+	second_load_ended age_limit turned_on_later loaded_again_meanwhile
 restore_teardown
 finish

@@ -216,6 +216,16 @@ si_ps terminal "$DIR/processes"
 call A ps -t ttys999 >/dev/null 2>&1
 assert_eq "$?" "96" "ps terminal: other arguments are refused"
 assert_check_fails "refused: A: ps -t ttys999" "ps terminal, other arguments"
+columns="stat,pid,ppid,pgid,tpgid"
+for arguments in "-o pid= -t /dev/ttys999" "-t ttys999 -wwo $columns" "-t /dev/ -wwo $columns" \
+	"-t /dev/ttys999 -wwo $columns,command" "-a -t /dev/ttys999 -wwo $columns"; do
+	si_reset
+	si_ps terminal
+	call A ps $arguments >/dev/null 2>&1
+	assert_eq "$?" "96" "ps terminal: refused: ps $arguments"
+done
+si_reset
+si_ps terminal "$DIR/processes"
 assert_eq "$(call A ps -o args= -p 4242)" "bash /x/restore.sh" "ps terminal: processes come from the table"
 
 # --- a server started with the folder in PATH: no marker in its jobs ---
@@ -242,6 +252,17 @@ assert_eq "$found" "$expected" "ps terminal: the pane's process and both backgro
 found="$(call A ps -o pid= -t "")"
 assert_ne "$?" 0 "ps terminal: without a terminal it fails"
 assert_eq "$found" "" "ps terminal: without a terminal it prints no process"
+# What a save really asks, so that a change of it shows here, also where ps is blocked. 2
+# means that ps gave no answer, 1 that no child of the pane's process is in the foreground.
+expected=1
+"$SI_REAL_ps" -p $$ >/dev/null 2>&1 || expected=2
+for columns in "" args; do
+	si_reset
+	si_ps terminal
+	call A bash -c 'source "$1"; foreground_child "$2" "$3" "$4"' - "$PLUGIN_DIR/scripts/foreground_helpers.sh" "$pane_pid" "$terminal" "$columns" >/dev/null
+	assert_eq "$?" "$expected" "ps terminal: the save strategies' question${columns:+ with $columns} gets the answer of the real ps"
+	check && _ok "ps terminal: the save strategies' question${columns:+ with $columns} is accepted" || _ko "ps terminal: the save strategies' question${columns:+ with $columns} is accepted ($checked)"
+done
 
 # --- the guard ---
 si_reset

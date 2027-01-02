@@ -221,6 +221,19 @@ if command -v zsh >/dev/null 2>&1; then
 	closes_4_times "zsh, two-line prompt, Ctrl-d (guard)" $'work\n❯ '"$out"$'\nwork' C-d
 fi
 
+# What bash adds is on a line of its own or, as in bash 3.2, behind the prompt. So look at
+# one that closes without a save.
+printf "PS1='$ '\n" > "$SHELL_DIR/rc"
+use_shell "env BASH_SILENCE_DEPRECATION_WARNING=1 bash --noprofile --rcfile '$SHELL_DIR/rc'; exec sleep 300"
+tmuxp send-keys -t w: C-d
+shows_exit() { [[ "$(screen | tail -1)" == *exit ]]; }
+poll_until 10 shows_exit
+case "$(screen)" in
+	$'$\nexit') before_exit=$'\n' ;;
+	'$ exit') before_exit=' ' ;;
+	*) _ko "setup: what bash adds when it closes (got '$(screen)')" ;;
+esac
+
 # Nothing is run, so the first close can't know that the line above is a prompt. It keeps
 # the prompt once, and after that nothing may come or go.
 close_untouched_6_times() { # label text [idle: every second time a save from outside, then the end]
@@ -239,11 +252,11 @@ close_untouched_6_times() { # label text [idle: every second time a save from ou
 	[ -z "$wrong" ] || text_saved | sed 's/^/         /'
 }
 closing_bash '$ '
-close_untouched_6_times "bash" $'$\nexit'
+close_untouched_6_times "bash" "\$${before_exit}exit"
 closing_bash 'work\n❯ '
-close_untouched_6_times "bash, two-line prompt" $'work\n❯\nexit'
+close_untouched_6_times "bash, two-line prompt" $'work\n❯'"${before_exit}exit"
 closing_bash 'work\n❯ ' login
-close_untouched_6_times "login bash, two-line prompt" $'work\n❯\nlogout'
+close_untouched_6_times "login bash, two-line prompt" $'work\n❯'"${before_exit}logout"
 if command -v zsh >/dev/null 2>&1; then
 	closing_zsh '%% '
 	close_untouched_6_times "zsh" '%'

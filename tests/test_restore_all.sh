@@ -24,6 +24,7 @@ make_session lonely LONELY_MARK
 restore all
 assert_contains "$(pane_text lonely)" "LONELY_MARK" "no snapshots: live session keeps its own content"
 assert_eq "$(tmuxp list-windows -t lonely | wc -l | tr -d ' ')" "1" "no snapshots: live session gains no windows"
+assert_eq "$(find "$TEST_PERSIST_DIR" -name restore -o -name ".restore.*")" "" "no snapshots: no work folder is left"
 
 # --- all: recreates every saved session, no cross-contamination, unsaved sessions left untouched ---
 make_session alpha ALPHA_MARK

@@ -264,6 +264,8 @@ si_check "automatic save, no state"
 # --- an interrupted restore ---
 # What the client was shown is in the log or in its output, depending on the version.
 shown() { { tmuxp show-messages | grep -v ' command: '; cat "$DIR"/.ctrl-out.* 2>/dev/null; } | grep -F -- "$1"; }
+# Restoring again ends the pause only if that restore completes. The save key always does.
+INTERRUPTED_TEXT="tmux-persist: restore of 'alpha' interrupted. Autosave paused until fully restored or saved by key."
 interrupted_session() {
 	new_case alpha
 	make_snapshot alpha 20200101T000000 old; point_last alpha "$made"
@@ -276,6 +278,7 @@ assert_client_is_told() { # label
 	run A "$SAVE" quiet all
 	local messages="$(run_messages A | grep alpha)"
 	assert_eq "$(echo "$messages" | grep interrupted | grep -c paused)" "1" "$1: one message with the name, interrupted and paused"
+	assert_contains "$messages" "$INTERRUPTED_TEXT" "$1: the message says what ends the pause"
 	assert_contains "$(shown interrupted)" "alpha" "$1: the client was shown it"
 	assert_eq "$(state_of alpha)" "unfinished" "$1: the state is unfinished"
 	run B "$SAVE" quiet all
@@ -288,6 +291,7 @@ si_fail A 'tmux show-messages*' nothing
 run A "$SAVE" quiet all
 assert_eq "$(state_of alpha)" "$interrupted" "interrupted restore, no client: the state stays"
 assert_contains "$(run_errors A | grep alpha)" "interrupted" "interrupted restore, no client: stderr has the text"
+assert_contains "$(run_errors A)" "$INTERRUPTED_TEXT" "interrupted restore, no client: it says what ends the pause"
 assert_eq "$(last_of alpha)" "alpha_20200101T000000.tgz" "interrupted restore, no client: the snapshot stays"
 si_check "interrupted restore, no client"
 attach_control_client beta

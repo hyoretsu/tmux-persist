@@ -237,7 +237,7 @@ save_by() { # "save.sh quiet all"|hook, new session
 		save*) run save "$SAVE" quiet all ;;
 		*)
 			hook="$(tmuxp show-hooks -g "$1" | sed -n "s/^$1\(\[0\]\)* //p")"
-			assert_contains "$hook" "save.sh quiet all" "setup: the hook for $1"
+			assert_contains "$hook" "scripts/save.sh" "setup: the hook for $1"
 			tmuxp set-hook -g "$1" "${hook%\"}; touch '$WORK/hook-ended'\""
 			if [ "$1" = session-closed ]; then
 				tmuxp new-session -d -s closing -x 80 -y 24

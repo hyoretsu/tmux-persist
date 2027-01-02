@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+# The saved program of a pane is the one in the foreground, also if the shell started
+# others in the background before it.
+
+source "$(dirname "$0")/helpers/test_helpers.sh"
+
+new_test_folder BIN_DIR
+FILE="$BIN_DIR/followed"
+: > "$FILE"
+
+# A stand-in for ps, for the panes of this test only, because running ps can be forbidden
+# and because some have less to tell. Everything but the group in the foreground, whose
+# first process is in the file "foreground", is asked from the system. The file "mode" has
+#   full      all columns that are listed below
+#   busybox   like BusyBox: no -p, no "tpgid", and no "+" in "stat"
+#   blocked   nothing at all, as in a macOS sandbox
+#   real      no stand-in, the real ps answers
+# What it does not know is noted in the file "unknown", and fails.
+cat > "$BIN_DIR/ps" <<STUB
+#!/usr/bin/env perl
+my (\$dir, \$pgrep, \$real) = ('$BIN_DIR', '$(type -P pgrep)', '$(type -P ps)');
+STUB
+cat >> "$BIN_DIR/ps" <<'STUB'
+use strict;
+use warnings;
+sub content { open my $f, '<', "$dir/$_[0]" or return ''; my $text = <$f> // ''; chomp $text; $text }
+my $mode = content('mode');
+exec $real, @ARGV if $mode eq 'real';
+sub refuse { print STDERR "ps: $_[0]\n"; exit 1 }
+sub unknown { open my $f, '>>', "$dir/unknown"; print $f "$_[0] in: ps @ARGV\n"; refuse($_[0]) }
+if ($mode eq 'blocked') { print STDERR "ps: Operation not permitted\n"; exit 126 }
+
+my (@columns, %only, $terminal);
+my @rest = @ARGV;
+while (@rest) {
+	my $word = shift @rest;
+	unknown("argument $word") unless $word =~ s/^-//;
+	while ($word =~ s/^(.)//) {
+		my $flag = $1;
+		next if $flag =~ /[aAexw]/;
+		unknown("option -$flag") unless $flag =~ /[opt]/;
+		refuse("invalid option -- '$flag'") if $mode eq 'busybox' and $flag ne 'o';
+		my $value = length $word ? $word : shift @rest;
+		$word = '';
+		if ($flag eq 'o') {
+			# A header takes the rest of the argument.
+			while ($value =~ s/^([a-z]+)(?:=([^,]*.*)$|,|$)//) {
+				my ($name, $header) = ($1, $2);
+				if (defined $header and $header =~ s/^,//) { $value = $header; $header = '' }
+				push @columns, [$name, $header // uc $name];
+			}
+		} elsif ($flag eq 'p') { $only{$_} = 1 for split /[ ,]+/, $value }
+		else { $terminal = $value }
+	}
+}
+unknown('no column') unless @columns;
+my %known = map { $_ => 1 } qw(pid ppid pgid stat args command);
+$known{tpgid} = 1 if $mode ne 'busybox';
+for (@columns) { refuse("bad -o argument '$$_[0]'") if $mode eq 'busybox' and not $known{$$_[0]}; $known{$$_[0]} or unknown("column $$_[0]") }
+
+# The panes' shells and everything below them, in the order of their numbers.
+my $list = $^O eq 'linux' ? '-af' : '-lf';
+my (%process, @parents);
+my $tmux = content('tmux');
+for (`$tmux list-panes -a -F '#{pane_pid} #{pane_tty}'`) {
+	my ($pid, $tty) = split;
+	$process{$pid} = { pid => $pid, ppid => 1, args => 'bash', tty => $tty };
+	push @parents, $pid;
+}
+while (defined(my $parent = shift @parents)) {
+	for (`$pgrep $list -P $parent`) {
+		my ($pid, $args) = /^(\d+) (.*)/ or next;
+		$process{$pid} = { pid => $pid, ppid => $parent, args => $args, tty => $process{$parent}{tty} };
+		push @parents, $pid;
+	}
+}
+my $foreground = content('foreground');
+$foreground = $foreground ? getpgrp $foreground : 0;
+my @lines;
+for my $pid (sort { $a <=> $b } keys %process) {
+	my $p = $process{$pid};
+	next if %only and not $only{$pid};
+	next if defined $terminal and $$p{tty} !~ m{(^|/)\Q$terminal\E$};
+	$$p{pgid} = getpgrp $pid;
+	$$p{tpgid} = $foreground;
+	$$p{command} = $$p{args};
+	$$p{stat} = 'S' . ($mode ne 'busybox' && $$p{pgid} == $foreground ? '+' : '');
+	push @lines, join ' ', map { my $name = $$_[0]; $name =~ /^(args|command)$/ ? $$p{$name} : sprintf '%5s', $$p{$name} } @columns;
+}
+print join(' ', map { $$_[1] } @columns), "\n" if grep { length $$_[1] } @columns;
+print "$_\n" for @lines;
+exit(@lines ? 0 : 1);
+STUB
+chmod +x "$BIN_DIR/ps"
+
+old_path="$PATH"
+export PATH="$BIN_DIR:$PATH"
+setup
+PATH="$old_path"
+echo "'$TEST_TMUX' -L $TEST_SOCKET" > "$BIN_DIR/tmux"
+tmuxp set -g default-shell /bin/bash
+tmuxp set -g default-command "env PS1=RDY HISTFILE= /bin/bash --norc --noprofile"
+tmuxp set -g @persist-processes sleep
+
+layout() { tar xzOf "$TEST_PERSIST_DIR/$1_last" ./layout 2>/dev/null; }
+command_of() { tmuxp display-message -p -t "$1" '#{pane_current_command}'; }
+runs() { [ "$(command_of "$1")" = "$2" ]; }
+ready() { [ "$(pane_text "$1" | \grep . | tail -1)" = RDY ]; }
+type_line() { tmuxp send-keys -t "$1" -l "$2"; tmuxp send-keys -t "$1" Enter; }
+new_pane() { # session
+	tmuxp kill-session -t "$1" 2>/dev/null
+	tmuxp new-session -d -s "$1"
+	poll_until 10 ready "$1" || _ko "setup: no prompt in $1"
+}
+next_number=71000
+# Whether a process with this command line runs in the pane's shell.
+has_process() { pgrep -P "$(tmuxp display-message -p -t "$1" '#{pane_pid}')" -f "^$2\$" >/dev/null; } # session command-line
+in_background() { # session [command-line]
+	local command="$2"
+	next_number=$((next_number + 1))
+	[ -n "$command" ] || command="sleep $next_number"
+	type_line "$1" "$command & sleep 0.1; clear"
+	poll_until 10 ready "$1" || _ko "setup: no prompt in $1"
+	has_process "$1" "$command" || _ko "setup: no background job in $1"
+}
+# tmux itself tells that the program is in the foreground.
+in_foreground() { # session command-line name
+	local pid
+	type_line "$1" "$2"
+	poll_until 10 runs "$1" "$3" || _ko "setup: $3 is not in the foreground of $1 (but $(command_of "$1"))"
+	pid="$(tmuxp display-message -p -t "$1" '#{pane_pid}')"
+	pgrep -P "$pid" -f "$FILE" | head -1 > "$BIN_DIR/foreground"
+	[ -s "$BIN_DIR/foreground" ] || _ko "setup: no process of $3"
+}
+assert_saves() { # session command label
+	save "$1"
+	assert_eq "$(layout "$1" | awk -F'\t' '$1 == "pane" { print $11 }')" ":$2" "$3"
+}
+use() { # strategy mode
+	tmuxp set -g @persist-save-command-strategy "$1"
+	echo "$2" > "$BIN_DIR/mode"
+}
+
+for strategy in ps pgrep; do
+	use "$strategy" full
+
+	new_pane one
+	in_foreground one "tail -f $FILE" tail
+	assert_saves one "tail -f $FILE" "$strategy: a program alone is saved"
+
+	new_pane one
+	in_background one
+	in_foreground one "tail -f $FILE" tail
+	assert_saves one "tail -f $FILE" "$strategy: a program after a background job is saved"
+	tmuxp kill-session -t one
+	tmuxp new-session -d -s one
+	restore one
+	poll_until 10 runs one tail
+	assert_eq "$(command_of one)" tail "$strategy: a program after a background job is restored"
+	has_process one "tail -f $FILE" && _ok "$strategy: it is restored with its argument" || _ko "$strategy: it is restored with its argument"
+
+	new_pane one
+	in_background one
+	in_background one
+	in_foreground one "tail -f $FILE" tail
+	assert_saves one "tail -f $FILE" "$strategy: a program after two background jobs is saved"
+
+	new_pane one
+	in_background one "tail -f $BIN_DIR/mode"
+	in_foreground one "tail -f $FILE" tail
+	assert_saves one "tail -f $FILE" "$strategy: the same program in the background is not taken for the one in the foreground"
+
+	# As without a background job: the first of them, and the script, not what it runs.
+	new_pane one
+	in_foreground one "tail -f $FILE | cat" tail
+	assert_saves one "tail -f $FILE" "$strategy: of a pipeline, the first program is saved"
+	new_pane one
+	in_background one
+	in_foreground one "tail -f $FILE | cat" tail
+	assert_saves one "tail -f $FILE" "$strategy: of a pipeline after a background job, the first program is saved"
+	printf 'tail -f "$1"\n:\n' > "$BIN_DIR/script"
+	new_pane one
+	in_foreground one "/bin/bash $BIN_DIR/script $FILE" bash
+	assert_saves one "/bin/bash $BIN_DIR/script $FILE" "$strategy: a script is saved, not what it runs"
+	new_pane one
+	in_background one
+	in_foreground one "/bin/bash $BIN_DIR/script $FILE" bash
+	assert_saves one "/bin/bash $BIN_DIR/script $FILE" "$strategy: a script after a background job is saved, not what it runs"
+
+	# Nothing but the shell is in the foreground, and it must not hide the program.
+	new_pane one
+	in_foreground one "tail -f $FILE" tail
+	tmuxp display-message -p -t one '#{pane_pid}' > "$BIN_DIR/foreground"
+	tmuxp send-keys -t one C-z
+	poll_until 10 runs one bash || _ko "setup: tail is not stopped"
+	assert_saves one "tail -f $FILE" "$strategy: a stopped program is saved"
+
+	new_pane one
+	tmuxp display-message -p -t one '#{pane_pid}' > "$BIN_DIR/foreground"
+	assert_saves one "" "$strategy: of an idle shell, no program is saved"
+done
+
+# --- a ps that can't tell what is in the foreground ---
+for how in "ps busybox" "pgrep busybox" "pgrep blocked"; do
+	use ${how}
+	label="${how% *}, where ps is ${how#* }"
+	new_pane one
+	in_foreground one "tail -f $FILE" tail
+	assert_saves one "tail -f $FILE" "$label: a program alone is saved"
+	new_pane one
+	in_background one
+	in_foreground one "tail -f $FILE" tail
+	save one
+	case "$(layout one | awk -F'\t' '$1 == "pane" { print $11 }')" in
+		":sleep $next_number"|":tail -f $FILE") _ok "$label: one of two programs is saved" ;;
+		*) _ko "$label: one of two programs is saved (got '$(layout one | \grep '^pane')')" ;;
+	esac
+done
+
+# --- the real ps, where it can be run ---
+if ps -p $$ >/dev/null 2>&1; then
+	for strategy in ps pgrep; do
+		use "$strategy" real
+		new_pane one
+		in_background one
+		in_foreground one "tail -f $FILE" tail
+		assert_saves one "tail -f $FILE" "$strategy, with the real ps: a program after a background job is saved"
+	done
+else
+	echo "  skip - the real ps can't be run here"
+fi
+
+assert_eq "$(cat "$BIN_DIR/unknown" 2>/dev/null)" "" "the stand-in for ps knew every question"
+teardown
+remove_test_folder "$BIN_DIR"
+finish

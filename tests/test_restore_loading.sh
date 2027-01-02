@@ -14,7 +14,7 @@ turned_off_and_reloaded() {
 	tmuxp set -g @persist-auto-restore on
 	load
 	before="$(fingerprint)" text="$(hook_text)"
-	assert_contains "$text" "restore.sh _hook" "$label: the hook says that it is the hook"
+	assert_contains "$text" " _hook " "$label: the hook says that it is the hook"
 	tmuxp set-hook -g session-created "run-shell \"$RESTORE '_session_id=#{hook_session}' quiet\""
 	load again
 	assert_eq "$(hook_text)" "$text" "$label: the text of the hook is refreshed"

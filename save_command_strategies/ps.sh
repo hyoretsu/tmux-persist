@@ -2,6 +2,8 @@
 
 CURRENT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 
+source "$CURRENT_DIR/../scripts/foreground_helpers.sh"
+
 PANE_PID="$1"
 
 exit_safely_if_empty_ppid() {
@@ -11,6 +13,12 @@ exit_safely_if_empty_ppid() {
 }
 
 full_command() {
+	local child
+	child="$(foreground_child "$PANE_PID" "args")"
+	if [ "$?" -ne 2 ]; then
+		printf '%s\n' "${child#* }"
+		return
+	fi
 	ps -ao "ppid,args" |
 		sed "s/^ *//" |
 		grep "^${PANE_PID} " |

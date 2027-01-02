@@ -106,6 +106,9 @@
   completely and a `post-save-layout` hook that calls `exit`.
 - The plugin also works from a folder with a space in its path. Before, nothing was saved
   or restored, and nothing said so.
+- The `ps` and `pgrep` save strategies save the program in the foreground, also if the
+  shell started another one in the background before. Where `ps` can't tell which one that
+  is (BusyBox), it is still the first.
 - Sessions whose name starts with `-` can now be restored. Before, their
   snapshots were written but never found again.
 - Sessions named with a number that is also a window of the current session are now

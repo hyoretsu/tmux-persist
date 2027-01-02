@@ -120,5 +120,7 @@ marks_option="@persist-marks"
 restore_cutoff_option="@persist-restore-cutoff"
 # "1" while a startup restore is running, "done" once it has ended.
 startup_option="@persist-startup"
+# "restoring-<pid>-all" while a "restore.sh all" by hand is running.
+restoring_all_option="@persist-restoring-all"
 # "1" once the user was told that @persist-startup-restore was turned on too late.
 startup_late_option="@persist-startup-late"

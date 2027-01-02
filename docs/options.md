@@ -88,5 +88,5 @@ without hardcoding paths:
 
 ## Internal (do not set)
 
-`@persist-initialized`, `@persist-legacy-warned`, `@persist-startup` and
-`@persist-startup-late` are per-server markers the plugin manages itself.
+`@persist-initialized`, `@persist-legacy-warned`, `@persist-restoring-all`,
+`@persist-startup` and `@persist-startup-late` are per-server markers the plugin manages itself.

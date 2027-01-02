@@ -960,6 +960,11 @@ end_startup_restore() {
 	tmux if-shell -F "$condition" "set-option -g $startup_option done" 2>/dev/null
 }
 
+# The same after a run by hand, unless another one has started since.
+end_restore_by_hand() {
+	on_server if-shell -F "#{==:#{$restoring_all_option},restoring-$$-all}" "set-option -gu $restoring_all_option" 2>/dev/null
+}
+
 # Older versions set this hook to restore the focus once a client attached.
 remove_deferred_focus_hook() {
 	local hook _
@@ -979,8 +984,13 @@ main() {
 	if [ "$RESTORE_ALL" = "true" ]; then
 		done_message="Tmux restore complete (all sessions)!"
 		none_message="No saved tmux-persist sessions found!"
-		# Not for a run by hand: if that is interrupted, the startup restore may go on.
-		[ "$RESTORE_STARTUP" != "true" ] || trap end_startup_restore EXIT
+		if [ "$RESTORE_STARTUP" = "true" ]; then
+			trap end_startup_restore EXIT
+		else
+			# Not @persist-startup: if this is interrupted, the startup restore may go on.
+			trap end_restore_by_hand EXIT
+			on_server set-option -g "$restoring_all_option" "restoring-$$-all" 2>/dev/null
+		fi
 		restore_all_sessions
 		end_startup_restore
 	else

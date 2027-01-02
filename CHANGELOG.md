@@ -129,6 +129,8 @@
   missing, because the old server was still shutting down, is retried; sessions
   that still don't match their snapshot are reported. See
   [restoring everything at once](docs/restoring_previously_saved_environment.md).
+- While `restore.sh all` runs, automatic saves leave the sessions alone that it still has to
+  restore. Before, opening one of them then could replace its snapshot with an empty session.
 - Added `@persist-startup-restore`. Set to `on`, it restores every saved session when the
   tmux server starts, and the first terminal waits for that, for at most 60 seconds. Off
   by default. See

@@ -19,13 +19,20 @@ STUB
 
 # For a disk that is full only for a moment: while the file "full" exists, each echo and
 # printf of a script gets a real write error if it writes to a file. So does each that
-# writes the text in the file "line".
+# writes the text in the file "line". If there is a file "closing" with a number, that is the
+# window whose line fails. It closes at that moment, and the one before it is next.
 cat > "$BIN_DIR/env" <<ENV
 full() {
 	[ -e "$BIN_DIR/full" ] || { [ -s "$BIN_DIR/line" ] && [[ "\$*" == *"\$(<"$BIN_DIR/line")"* ]]; } ||
 		{ builtin "\$@"; return; }
 	( trap '' XFSZ; ulimit -f 0; builtin "\$@" ) 2>/dev/null && return
 	: > "$BIN_DIR/hit"
+	if [ -s "$BIN_DIR/closing" ]; then
+		local window="\$(<"$BIN_DIR/closing")"
+		"$TEST_TMUX" ${TEST_SERVER[*]} kill-window -t "closing:\$window"
+		builtin echo "\$((window - 1))" > "$BIN_DIR/closing"
+		builtin printf 'window\tclosing\t%s\t' "\$((window - 1))" > "$BIN_DIR/line"
+	fi
 	return 1
 }
 echo() { full echo "\$@"; }
@@ -199,6 +206,23 @@ assert_file "$BIN_DIR/hit" "full at the first window, in every attempt: a write 
 assert_not_saved "$before" panes "full at the first window, in every attempt"
 run_save free quiet panes
 assert_eq "$(saved_shape panes)" "0:5:yes 1:4:yes panes 0.0 0.1 0.2 1.0" "full at the first window: with space again, the next save is complete"
+
+# --- the same for a window that closes right after that, another one in each attempt ---
+# Failed calls for a window that is gone don't count, but a line that was not written does:
+# the panes of the window are in the layout already.
+tmuxp new-session -d -s closing -n w
+for i in 1 2 3; do tmuxp new-window -d -t "closing:$i" -n w; done
+run_save free quiet closing
+assert_eq "$(saved_shape closing)$said" "0:1:yes 1:1:yes 2:1:yes 3:1:yes panes 0.0 1.0 2.0 3.0" "windows that close: saved completely before"
+before="$(state)"
+echo 2 > "$BIN_DIR/closing"
+printf 'window\tclosing\t2\t' > "$BIN_DIR/line"
+run_save free quiet closing
+rm -f "$BIN_DIR/line" "$BIN_DIR/closing"
+assert_eq "$(tmuxp list-windows -t closing -F '#{window_index}')" 3 "windows that close: one in each of the three attempts"
+assert_not_saved "$before" closing "full at a window that closes, in every attempt"
+run_save free quiet closing
+assert_eq "$(saved_shape closing)" "3:1:yes panes 3.0" "full at a window that closes: with space again, the next save is complete"
 
 detach_all_control_clients
 teardown

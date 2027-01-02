@@ -15,7 +15,10 @@ FILE="$BIN_DIR/followed"
 #   busybox   like BusyBox: no -p, no "tpgid", and no "+" in "stat"
 #   blocked   nothing at all, as in a macOS sandbox
 #   real      no stand-in, the real ps answers
-# What it does not know is noted in the file "unknown", and fails.
+#   given     the processes in the file "given": stat, pid, ppid, pgid, tpgid and command.
+#             Without -ww it cuts the lines, as on macOS where there is no terminal
+# What it does not know is noted in the file "unknown", and fails. Each terminal that it is
+# asked about is noted in the file "terminals".
 cat > "$BIN_DIR/ps" <<STUB
 #!/usr/bin/env perl
 my (\$dir, \$pgrep, \$real) = ('$BIN_DIR', '$(type -P pgrep)', '$(type -P ps)');
@@ -31,12 +34,14 @@ sub unknown { open my $f, '>>', "$dir/unknown"; print $f "$_[0] in: ps @ARGV\n";
 if ($mode eq 'blocked') { print STDERR "ps: Operation not permitted\n"; exit 126 }
 
 my (@columns, %only, $terminal);
+my $wide = 0;
 my @rest = @ARGV;
 while (@rest) {
 	my $word = shift @rest;
 	unknown("argument $word") unless $word =~ s/^-//;
 	while ($word =~ s/^(.)//) {
 		my $flag = $1;
+		$wide++ if $flag eq 'w';
 		next if $flag =~ /[aAexw]/;
 		unknown("option -$flag") unless $flag =~ /[opt]/;
 		refuse("invalid option -- '$flag'") if $mode eq 'busybox' and $flag ne 'o';
@@ -54,9 +59,25 @@ while (@rest) {
 	}
 }
 unknown('no column') unless @columns;
+if (defined $terminal) { open my $f, '>>', "$dir/terminals"; print $f "$terminal\n" }
 my %known = map { $_ => 1 } qw(pid ppid pgid stat args command);
 $known{tpgid} = 1 if $mode ne 'busybox';
 for (@columns) { refuse("bad -o argument '$$_[0]'") if $mode eq 'busybox' and not $known{$$_[0]}; $known{$$_[0]} or unknown("column $$_[0]") }
+
+if ($mode eq 'given') {
+	my $width = (79, 131)[$wide];
+	print join(' ', map { $$_[1] } @columns), "\n" if grep { length $$_[1] } @columns;
+	open my $f, '<', "$dir/given" or unknown('no list');
+	while (<$f>) {
+		chomp;
+		my %p; @p{qw(stat pid ppid pgid tpgid args)} = split ' ', $_, 6;
+		$p{command} = $p{args};
+		next if %only and not $only{$p{pid}};
+		my $line = join ' ', map { $p{$$_[0]} } @columns;
+		print defined $width ? substr($line, 0, $width) : $line, "\n";
+	}
+	exit 0;
+}
 
 # The panes' shells and everything below them, in the order of their numbers.
 my $list = $^O eq 'linux' ? '-af' : '-lf';
@@ -95,7 +116,21 @@ print join(' ', map { $$_[1] } @columns), "\n" if grep { length $$_[1] } @column
 print "$_\n" for @lines;
 exit(@lines ? 0 : 1);
 STUB
-chmod +x "$BIN_DIR/ps"
+# The same for pgrep, only used with "given".
+mkdir "$BIN_DIR/given_bin" || exit 1
+cat > "$BIN_DIR/given_bin/pgrep" <<STUB
+#!/bin/bash
+delimiter=\$'\\n' parent=""
+while [ "\$#" -gt 0 ]; do
+	case "\$1" in -d) delimiter="\$2"; shift ;; -P) parent="\$2"; shift ;; esac
+	shift
+done
+awk -v parent="\$parent" -v delimiter="\$delimiter" '
+	\$3 == parent { line = \$2; for (i = 6; i <= NF; i++) line = line " " \$i; printf "%s%s", (count++ ? delimiter : ""), line }
+	END { if (count) print ""; exit !count }
+' "$BIN_DIR/given"
+STUB
+chmod +x "$BIN_DIR/ps" "$BIN_DIR/given_bin/pgrep"
 
 old_path="$PATH"
 export PATH="$BIN_DIR:$PATH"
@@ -244,6 +279,48 @@ for strategy in ps pgrep; do
 	tmuxp display-message -p -t one '#{pane_pid}' > "$BIN_DIR/foreground"
 	assert_saves one "" "$strategy: of an idle shell, no program is saved"
 done
+
+# ps can be slow if it lists everything, so it is only asked about the pane's terminal.
+use ps full
+new_pane one
+in_foreground one "tail -f $FILE" tail
+rm -f "$BIN_DIR/terminals"
+save one
+assert_eq "$(sed 's,^/dev/,,' "$BIN_DIR/terminals" 2>/dev/null | sort -u)" "$(tmuxp display-message -p -t one '#{pane_tty}' | sed 's,^/dev/,,')" "ps is asked about the terminal of the pane"
+
+# --- given lists of processes, for what depends on the moment in a real pane ---
+# 100 is the shell. The background job is always its first child.
+assert_answers() { # command label; the list is the input
+	local strategy
+	cat > "$BIN_DIR/given"
+	echo given > "$BIN_DIR/mode"
+	for strategy in ps pgrep; do
+		assert_eq "$(PATH="$BIN_DIR/given_bin:$BIN_DIR:$PATH" "$PLUGIN_DIR/save_command_strategies/$strategy.sh" 100)" "$1" "$strategy: $2"
+	done
+}
+assert_answers "tail -f x" "the first program of a pipeline has ended: the one that is left is saved" <<'LIST'
+Ss 100 1 100 302 bash
+S 201 100 201 302 sleep 71
+S+ 303 100 302 302 tail -f x
+LIST
+assert_answers "tail -f x" "a child with a terminal of its own does not hide the program" <<'LIST'
+Ss 100 1 100 202 bash
+S 201 100 201 202 sleep 71
+S+ 202 100 202 202 tail -f x
+Ss+ 203 100 203 203 other
+LIST
+assert_answers "" "what is in the foreground belongs to no child: no other program is saved for it" <<'LIST'
+Ss 100 1 100 900 bash
+S 201 100 201 900 sleep 71
+S 202 100 202 900 sleep 72
+S+ 900 1 900 900 other
+LIST
+long="tail -f $(printf '%0300d' 0)"
+assert_answers "$long" "a long command is saved whole" <<LIST
+Ss 100 1 100 202 bash
+S 201 100 201 202 sleep 71
+S+ 202 100 202 202 $long
+LIST
 
 # --- a ps that can't tell what is in the foreground ---
 for how in "ps busybox" "pgrep busybox" "pgrep blocked"; do

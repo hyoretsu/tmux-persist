@@ -272,7 +272,8 @@ dump_panes() {
 			# unquoted `echo $dir`, which collapsed consecutive spaces, so a path
 			# containing them failed to restore. Paths with single spaces did restore.
 			# (tmux-resurrect#548)
-			printf '%s\n' "${line_type}${d}${session_name}${d}${window_number}${d}${window_active}${d}${window_flags}${d}${pane_index}${d}${pane_title#:}${d}${dir}${d}${pane_active}${d}${pane_command#:}${d}:${full_command}"
+			printf '%s\n' "${line_type}${d}${session_name}${d}${window_number}${d}${window_active}${d}${window_flags}${d}${pane_index}${d}${pane_title#:}${d}${dir}${d}${pane_active}${d}${pane_command#:}${d}:${full_command}" ||
+				note_failure
 		done
 }
 
@@ -288,7 +289,8 @@ dump_windows() {
 			automatic_rename="$(tmux show-window-options -vt "$window_id" automatic-rename)"
 			# If the option was unset, use ":" as a placeholder.
 			[ -z "${automatic_rename}" ] && automatic_rename=":"
-			echo "${line_type}${d}${session_name}${d}${window_index}${d}${window_name}${d}${window_active}${d}${window_flags}${d}${window_layout}${d}${automatic_rename}"
+			echo "${line_type}${d}${session_name}${d}${window_index}${d}${window_name}${d}${window_active}${d}${window_flags}${d}${window_layout}${d}${automatic_rename}" ||
+				FAILED_FOR="-" note_failure   # also if the window is closed by now
 		done
 }
 
@@ -303,7 +305,7 @@ dump_pane_contents() {
 
 # Builds the session's snapshot in the staging area: ./layout (+ ./pane_contents/).
 stage_session() {
-	local session="$1" layout_file="$(snapshot_layout_file "save")"
+	local session="$1" layout_file="$(snapshot_layout_file "save")" line
 	staging_empty
 	local FAILED_CALLS="$PERSIST_STAGING/failed_calls"
 	: > "$FAILED_CALLS"
@@ -311,7 +313,8 @@ stage_session() {
 	if is_session_grouped "$session"; then
 		# grouped sessions share the original session's layout, so we only
 		# record the grouping itself - never panes, windows or pane contents.
-		dump_grouped_session_line "$session" > "$layout_file"
+		line="$(dump_grouped_session_line "$session")"
+		printf '%s\n' "$line" > "$layout_file" || note_failure
 	else
 		{
 			dump_panes

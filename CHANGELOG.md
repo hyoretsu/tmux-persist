@@ -104,6 +104,9 @@
 - A manual save that could not save a session now names it instead of showing
   "Tmux environment saved!". That includes a snapshot that could not be written
   completely and a `post-save-layout` hook that calls `exit`.
+- A save that can't write down all panes and windows, such as on a full disk, now fails and
+  the previous snapshot stays. So does the save of a grouped session if tmux doesn't say
+  which window was the last one.
 - The plugin also works from a folder with a space in its path. Before, nothing was saved
   or restored, and nothing said so.
 - The `ps` and `pgrep` save strategies save the program in the foreground, also if the

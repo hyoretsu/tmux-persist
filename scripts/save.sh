@@ -84,16 +84,18 @@ pane_format() {
 	format+="${delimiter}"
 	format+="#{pane_index}"
 	format+="${delimiter}"
-	format+="#{pane_title}"
+	# The ":" keeps a value from being empty: "read" would skip it and take the next one.
+	format+=":#{pane_title}"
 	format+="${delimiter}"
-	# A directory's name can have newlines and tabs, which would add lines and fields.
+	# The name of a directory or program can have newlines and tabs, which would add lines
+	# and fields.
 	format+=":#{s/["$'\n\t'"]/?/:pane_current_path}"
 	format+="${delimiter}"
 	format+="#{pane_active}"
 	format+="${delimiter}"
-	format+="#{pane_current_command}"
+	format+=":#{s/["$'\n\t'"]/?/:pane_current_command}"
 	format+="${delimiter}"
-	format+="#{pane_pid}"
+	format+=":#{pane_pid}"
 	format+="${delimiter}"
 	format+="#{history_size}"
 	echo "$format"
@@ -260,7 +262,10 @@ dump_panes() {
 			if is_session_grouped "$session_name"; then
 				continue
 			fi
-			full_command="$(pane_full_command "$pane_pid" "$strategy_locale")"
+			pane_pid="${pane_pid#:}"
+			full_command=""
+			# A pane that stays after its program has ended has no pid.
+			[ -z "$pane_pid" ] || full_command="$(pane_full_command "$pane_pid" "$strategy_locale")"
 			# Never saved in part: a newline or tab would also forge a layout line
 			# or field.
 			case "$full_command" in *$'\n'*|*$'\t'*) full_command="" ;; esac
@@ -269,7 +274,7 @@ dump_panes() {
 			# unquoted `echo $dir`, which collapsed consecutive spaces, so a path
 			# containing them failed to restore. Paths with single spaces did restore.
 			# (tmux-resurrect#548)
-			printf '%s\n' "${line_type}${d}${session_name}${d}${window_number}${d}${window_active}${d}${window_flags}${d}${pane_index}${d}${pane_title}${d}${dir}${d}${pane_active}${d}${pane_command}${d}:${full_command}"
+			printf '%s\n' "${line_type}${d}${session_name}${d}${window_number}${d}${window_active}${d}${window_flags}${d}${pane_index}${d}${pane_title#:}${d}${dir}${d}${pane_active}${d}${pane_command#:}${d}:${full_command}"
 		done
 }
 

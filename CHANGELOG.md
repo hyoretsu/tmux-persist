@@ -109,6 +109,9 @@
 - The `ps` and `pgrep` save strategies save the program in the foreground, also if the
   shell started another one in the background before. Where `ps` can't tell which one that
   is (BusyBox), it is still the first.
+- A pane without a title, with an ended program, or with a program whose name has a newline
+  or a tab is saved with its own values. Before, they could be mixed up, and the command
+  of an unrelated process could be saved for the pane.
 - Sessions whose name starts with `-` can now be restored. Before, their
   snapshots were written but never found again.
 - Sessions named with a number that is also a window of the current session are now
